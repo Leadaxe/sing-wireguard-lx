@@ -106,33 +106,45 @@ func (p *Peer[T]) receive(index uint32, packets []Datagram) {
 	p.device.decryption <- batch
 }
 
+type inboundPackets struct {
+	matched   []*buf.Buffer
+	unmatched []*buf.Buffer
+}
+
 func (p *Peer[T]) deliver(queue <-chan *inboundBatch) {
-	var inbound []*buf.Buffer
-	var failures int
+	var packets inboundPackets
+	var failures, unmatchedFailures int
 	for batch := range queue {
 		batch.ready.Wait()
-		inbound = p.accept(batch, inbound[:0])
-		if len(inbound) == 0 {
-			continue
+		writeUnmatched := p.accept(batch, &packets)
+		if len(packets.matched) > 0 {
+			if err := p.device.options.WriteInbound(p, packets.matched); err != nil || failures != 0 {
+				failures = p.logPacketResult("inbound packet delivery", err, failures)
+			}
+			clear(packets.matched)
+			packets.matched = packets.matched[:0]
 		}
-		if err := p.device.options.WriteInbound(p, inbound); err != nil || failures != 0 {
-			failures = p.logPacketResult("inbound packet delivery", err, failures)
+		if len(packets.unmatched) > 0 {
+			if err := writeUnmatched(packets.unmatched); err != nil || unmatchedFailures != 0 {
+				unmatchedFailures = p.logPacketResult("unmatched packet delivery", err, unmatchedFailures)
+			}
+			clear(packets.unmatched)
+			packets.unmatched = packets.unmatched[:0]
 		}
-		clear(inbound)
 	}
 }
 
-func (p *Peer[T]) accept(batch *inboundBatch, inbound []*buf.Buffer) []*buf.Buffer {
+func (p *Peer[T]) accept(batch *inboundBatch, inbound *inboundPackets) func([]*buf.Buffer) error {
 	p.access.Lock()
 	defer p.access.Unlock()
 	session := batch.session
 	if !p.enabled || p.session(session.index) != session {
 		releaseDatagrams(batch.packets)
-		return inbound
+		return p.writeUnmatched
 	}
 	var source Source
 	view := p.device.network.Load()
-	inbound = slices.Grow(inbound, len(batch.packets))
+	inbound.matched = slices.Grow(inbound.matched, len(batch.packets))
 	for _, datagram := range batch.packets {
 		packet := datagram.Buffer
 		if packet.IsEmpty() || !session.replay.ValidateCounter(binary.LittleEndian.Uint64(packet.From(8)), rejectAfterMessages) {
@@ -146,15 +158,17 @@ func (p *Peer[T]) accept(batch *inboundBatch, inbound []*buf.Buffer) []*buf.Buff
 			packet.Release()
 			continue
 		}
-		if owner, _ := view.routes.Lookup(address); owner != p {
-			packet.Release()
-			continue
-		}
 		packet.Truncate(size)
-		inbound = append(inbound, packet)
+		if owner, _ := view.routes.Lookup(address); owner == p {
+			inbound.matched = append(inbound.matched, packet)
+		} else if p.writeUnmatched != nil {
+			inbound.unmatched = append(inbound.unmatched, packet)
+		} else {
+			packet.Release()
+		}
 	}
 	if source == nil {
-		return inbound
+		return p.writeUnmatched
 	}
 
 	now := time.Now()
@@ -165,7 +179,7 @@ func (p *Peer[T]) accept(batch *inboundBatch, inbound []*buf.Buffer) []*buf.Buff
 		p.promote(session)
 	}
 	p.timers.unanswered = time.Time{}
-	if len(inbound) > 0 && p.timers.keepalive.IsZero() {
+	if (len(inbound.matched) > 0 || len(inbound.unmatched) > 0) && p.timers.keepalive.IsZero() {
 		p.timers.keepalive = now.Add(keepaliveTimeout)
 	}
 	if session == p.current && session.initiator && now.Sub(session.created) > rejectAfterTime-keepaliveTimeout-rekeyTimeout {
@@ -176,7 +190,7 @@ func (p *Peer[T]) accept(batch *inboundBatch, inbound []*buf.Buffer) []*buf.Buff
 	if established {
 		p.transmit(nil, false)
 	}
-	return inbound
+	return p.writeUnmatched
 }
 
 func sourceIP(packet []byte) (netip.Addr, int) {
