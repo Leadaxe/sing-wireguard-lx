@@ -21,9 +21,10 @@ type Peer[T any] struct {
 	cookies   *cookie.Generator
 	state     T
 
-	access  sync.Mutex
-	options PeerOptions
-	enabled bool
+	access         sync.Mutex
+	options        PeerOptions
+	enabled        bool
+	writeUnmatched func([]*buf.Buffer) error
 
 	lastTimestamp           [12]byte
 	lastAccepted            time.Time
@@ -59,6 +60,12 @@ type keypair struct {
 
 func (p *Peer[T]) State() T {
 	return p.state
+}
+
+func (p *Peer[T]) SetUnmatchedReceiver(write func([]*buf.Buffer) error) {
+	p.access.Lock()
+	p.writeUnmatched = write
+	p.access.Unlock()
 }
 
 func (p *Peer[T]) PublicKey() [32]byte {
