@@ -40,7 +40,7 @@ func (d *Device[T]) OutboundQueue(destination netip.Addr) io.Closer {
 		return queue.Closer
 	}
 	queue := d.options.NewOutboundQueue(func(packets []*buf.Buffer) {
-		buf.ReleaseMulti(peer.writeBuffers(packets, nil, true, generation))
+		buf.ReleaseMulti(peer.writeBuffers(packets, nil, generation))
 	})
 	peer.queue.Store(&outboundQueue{Closer: queue, generation: peer.generation})
 	return queue

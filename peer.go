@@ -190,6 +190,7 @@ func (p *Peer[T]) dropKeys() {
 	p.discard(p.current)
 	p.discard(p.next)
 	p.previous, p.current, p.next = nil, nil, nil
+	p.space.Broadcast()
 }
 
 func (p *Peer[T]) session(index uint32) *keypair {
@@ -215,6 +216,7 @@ func (p *Peer[T]) promote(pair *keypair) {
 		p.previous = p.current
 	}
 	p.current = pair
+	p.space.Broadcast()
 	p.next = nil
 	p.timers.retry = time.Time{}
 	p.timers.unanswered = time.Time{}

@@ -63,7 +63,7 @@ func (d *Device[T]) WriteBuffers(packets []*buf.Buffer) (unmatched []*buf.Buffer
 		}
 		if previous != target {
 			if previous != nil {
-				unmatched = previous.writeBuffers(packets[start:i], unmatched, false, view.generation)
+				unmatched = previous.writeBuffers(packets[start:i], unmatched, view.generation)
 			}
 			previous, start = target, i
 		}
@@ -72,13 +72,13 @@ func (d *Device[T]) WriteBuffers(packets []*buf.Buffer) (unmatched []*buf.Buffer
 		}
 	}
 	if previous != nil {
-		unmatched = previous.writeBuffers(packets[start:], unmatched, false, view.generation)
+		unmatched = previous.writeBuffers(packets[start:], unmatched, view.generation)
 	}
 	return
 }
 
 func (p *Peer[T]) WriteBuffers(packets []*buf.Buffer) []*buf.Buffer {
-	return p.writeBuffers(packets, nil, false, p.device.network.Load().generation)
+	return p.writeBuffers(packets, nil, p.device.network.Load().generation)
 }
 
 func (p *Peer[T]) resetOutbound(generation uint64) {
@@ -90,15 +90,19 @@ func (p *Peer[T]) resetOutbound(generation uint64) {
 	p.space.Broadcast()
 }
 
-func (p *Peer[T]) writeBuffers(packets, unmatched []*buf.Buffer, wait bool, generation uint64) []*buf.Buffer {
+func (p *Peer[T]) writeBuffers(packets, unmatched []*buf.Buffer, generation uint64) []*buf.Buffer {
 	p.access.Lock()
 	defer p.access.Unlock()
-	for wait && p.enabled && generation >= p.generation && p.queued >= maxQueuedPackets {
+	session := p.current
+	for {
+		if !p.enabled || generation < p.generation || session != p.current {
+			buf.ReleaseMulti(packets)
+			return unmatched
+		}
+		if session == nil || p.queued < maxQueuedPackets {
+			break
+		}
 		p.space.Wait()
-	}
-	if !p.enabled || generation < p.generation || p.queued >= maxQueuedPackets {
-		buf.ReleaseMulti(packets)
-		return unmatched
 	}
 	if prepare := p.device.options.PrepareOutbound; prepare != nil {
 		accepted := packets[:0]
@@ -143,8 +147,7 @@ func (p *Peer[T]) takeStaged() []*buf.Buffer {
 }
 
 func (p *Peer[T]) transmit(packets []*buf.Buffer, keepalive bool) {
-	if !p.enabled || p.queued >= maxQueuedPackets {
-		buf.ReleaseMulti(packets)
+	if len(packets) == 0 && (!p.enabled || p.queued >= maxQueuedPackets) {
 		return
 	}
 	now := time.Now()
