@@ -6,7 +6,6 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
-	"syscall"
 
 	"github.com/sagernet/sing/common/buf"
 	"github.com/sagernet/sing/common/bufio"
@@ -15,6 +14,12 @@ import (
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 )
+
+type batchConn interface {
+	enableSticky(is6 bool) error
+	readPackets() ([]*buf.Buffer, []M.Socksaddr, []packetInfo, error)
+	writePackets([]*buf.Buffer, M.Socksaddr, packetInfo) error
+}
 
 type Socket struct {
 	conn            N.PacketConn
@@ -32,7 +37,7 @@ type Socket struct {
 	frontHeadroom   int
 	rearHeadroom    int
 
-	sticky         *stickyConn
+	native         batchConn
 	prefix         netip.Prefix
 	interfaceIndex int
 	members        atomic.Pointer[[]*Socket]
@@ -45,19 +50,8 @@ type Socket struct {
 }
 
 func newConnectedSocket(conn net.Conn, destination M.Socksaddr, options N.ReadWaitOptions) *Socket {
-	packetConn := bufio.NewUnbindPacketConn(conn)
-	socket := &Socket{
-		conn:            packetConn,
-		remote:          destination,
-		connectedWriter: bufio.NewConnectedPacketBatchWriter(packetConn),
-	}
-	options.ReadOverhead = N.CalculateReaderOverhead(packetConn)
-	options.BatchSize = bufio.DefaultPacketReadBatchSize
-	socket.readOptions = options
-	if reader, created := bufio.CreateConnectedPacketBatchReadWaiter(packetConn); created {
-		reader.InitializeReadWaiter(options)
-		socket.connectedReader = reader
-	}
+	socket := &Socket{conn: bufio.NewUnbindPacketConn(conn), remote: destination}
+	socket.initialize(conn, options)
 	return socket
 }
 
@@ -70,33 +64,37 @@ func newDetourSocket(conn net.PacketConn, options N.ReadWaitOptions) *Socket {
 }
 
 func newSocket(conn net.PacketConn, options N.ReadWaitOptions) *Socket {
-	packetConn := bufio.NewPacketConn(conn)
 	socket := &Socket{
-		conn:   packetConn,
-		writer: bufio.NewPacketBatchWriter(packetConn),
-		local:  M.AddrPortFromNet(conn.LocalAddr()),
+		conn:  bufio.NewPacketConn(conn),
+		local: M.AddrPortFromNet(conn.LocalAddr()),
 	}
-	options.ReadOverhead = N.CalculateReaderOverhead(packetConn)
-	options.BatchSize = bufio.DefaultPacketReadBatchSize
-	socket.readOptions = options
-	if reader, created := bufio.CreatePacketBatchReadWaiter(packetConn); created {
-		reader.InitializeReadWaiter(options)
-		socket.reader = reader
-	}
+	socket.initialize(conn, options)
 	return socket
 }
 
-func (s *Socket) enableSticky(is6 bool) error {
-	conn, isSyscallConn := s.conn.(syscall.Conn)
-	if !isSyscallConn {
-		return nil
+func (s *Socket) initialize(conn any, options N.ReadWaitOptions) {
+	options.ReadOverhead = N.CalculateReaderOverhead(s.conn)
+	options.BatchSize = bufio.DefaultPacketReadBatchSize
+	s.readOptions = options
+	if raw, ok := conn.(*net.UDPConn); ok {
+		s.native = newBatchConn(raw, s.remote, options)
+		if s.native != nil {
+			return
+		}
 	}
-	sticky, err := newStickyConn(conn, is6, s.readOptions)
-	if err != nil {
-		return err
+	if s.remote.IsValid() {
+		s.connectedWriter = bufio.NewConnectedPacketBatchWriter(s.conn)
+		if reader, created := bufio.CreateConnectedPacketBatchReadWaiter(s.conn); created {
+			reader.InitializeReadWaiter(options)
+			s.connectedReader = reader
+		}
+	} else {
+		s.writer = bufio.NewPacketBatchWriter(s.conn)
+		if reader, created := bufio.CreatePacketBatchReadWaiter(s.conn); created {
+			reader.InitializeReadWaiter(options)
+			s.reader = reader
+		}
 	}
-	s.sticky = sticky
-	return nil
 }
 
 func (s *Socket) ReadPackets() ([]*buf.Buffer, []M.Socksaddr, error) {
@@ -105,8 +103,8 @@ func (s *Socket) ReadPackets() ([]*buf.Buffer, []M.Socksaddr, error) {
 }
 
 func (s *Socket) readPackets() ([]*buf.Buffer, []M.Socksaddr, []packetInfo, error) {
-	if s.sticky != nil {
-		return s.sticky.readPackets()
+	if s.native != nil {
+		return s.native.readPackets()
 	}
 	if s.reader != nil {
 		packets, sources, err := s.reader.WaitReadPackets()
@@ -221,8 +219,8 @@ func (b *packetBatch) send(s *Socket, packets []*buf.Buffer, destination M.Socks
 		s = member
 		local = packetInfo{}
 	}
-	if s.sticky != nil {
-		return s.sticky.writePackets(packets, destination, local)
+	if s.native != nil {
+		return s.native.writePackets(packets, destination, local)
 	}
 	if s.connectedWriter != nil {
 		return s.connectedWriter.WriteConnectedPacketBatch(packets)

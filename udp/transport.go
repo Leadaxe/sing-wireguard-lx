@@ -133,10 +133,10 @@ func (t *Transport) Bind(ctx context.Context, port uint16) (uint16, error) {
 		return 0, err
 	}
 	for index, socket := range sockets {
-		if socket == nil {
+		if socket == nil || socket.native == nil {
 			continue
 		}
-		err = socket.enableSticky(index == 1)
+		err = socket.native.enableSticky(index == 1)
 		if err != nil {
 			cancel()
 			closePair(sockets)

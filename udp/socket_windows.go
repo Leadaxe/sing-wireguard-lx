@@ -1,6 +1,15 @@
 package udp
 
-import "golang.org/x/sys/windows"
+import (
+	"context"
+	"net/netip"
+
+	"github.com/sagernet/sing-wireguard/internal/rio"
+	"github.com/sagernet/sing/common/control"
+	N "github.com/sagernet/sing/common/network"
+
+	"golang.org/x/sys/windows"
+)
 
 const (
 	errFamilyUnsupported = windows.WSAEAFNOSUPPORT
@@ -8,4 +17,16 @@ const (
 	errPortForbidden     = windows.WSAEACCES
 )
 
-var listenSocket = listenStdSocket
+func listenSocket(ctx context.Context, network string, address netip.AddrPort, configure control.Func, options N.ReadWaitOptions) (*Socket, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	conn, err := rio.ListenPacket(network, address, options.MTU+options.ReadOverhead, configure)
+	if err == rio.ErrUnavailable {
+		return listenStdSocket(ctx, network, address, configure, options)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return newSocket(conn, options), nil
+}
