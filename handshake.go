@@ -38,7 +38,7 @@ func (d *Device[T]) handshake(source Source, packet []byte, wireType uint32, und
 	if underLoad {
 		sender = source.Identity()
 	}
-	if wireType != 0 { // lx: the MACs cover the type word of the wire
+	if d.options.HandshakeType != nil { // lx: the MACs cover the type word of the wire, which may be 0
 		binary.LittleEndian.PutUint32(packet, wireType)
 	}
 	accepted, reply := d.cookies.Check(packet, sender, underLoad)
