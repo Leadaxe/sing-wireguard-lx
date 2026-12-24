@@ -84,7 +84,7 @@ func (p *Peer[T]) Active() bool {
 }
 
 func (p *Peer[T]) active(now time.Time) bool {
-	return p.current != nil && now.Sub(p.current.created) < rejectAfterTime
+	return p.current != nil && now.Sub(p.current.created) < p.device.options.Timings.rejectAfter()
 }
 
 func (p *Peer[T]) logPacketResult(operation string, err error, failures int) int {
@@ -125,7 +125,7 @@ func (p *Peer[T]) start() {
 	defer p.access.Unlock()
 	p.enabled = true
 	if p.current != nil {
-		p.timers.erase = p.current.created.Add(3 * rejectAfterTime)
+		p.timers.erase = p.current.created.Add(3 * p.device.options.Timings.rejectAfter())
 	}
 	if p.current != nil || p.options.PersistentKeepalive > 0 {
 		p.timers.keepalive = time.Now()

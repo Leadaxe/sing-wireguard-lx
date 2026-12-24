@@ -33,6 +33,7 @@ type Options struct {
 	OnListenerError func(context.Context, error)
 	Lookup          func(context.Context, string) ([]netip.Addr, error)
 	OnActivity      func(inbound bool, firstSize int, total int64)
+	AllowPartial    bool // lx: one address family is enough to listen on
 }
 
 type socketMode uint8
@@ -119,7 +120,7 @@ func (t *Transport) Bind(ctx context.Context, port uint16) (uint16, error) {
 		}
 		return 0, nil
 	}
-	sockets, err := ListenPair(ctx, t.options.Listener, t.options.Logger, port, t.readOptions, false)
+	sockets, err := ListenPair(ctx, t.options.Listener, t.options.Logger, port, t.readOptions, t.options.AllowPartial)
 	if err != nil {
 		cancel()
 		return 0, err

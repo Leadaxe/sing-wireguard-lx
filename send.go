@@ -152,7 +152,7 @@ func (p *Peer[T]) transmit(packets []*buf.Buffer, keepalive bool) {
 	}
 	now := time.Now()
 	session := p.current
-	if session == nil || now.Sub(session.created) >= rejectAfterTime ||
+	if session == nil || now.Sub(session.created) >= p.device.options.Timings.rejectAfter() ||
 		session.counter+uint64(len(p.staged)+len(packets)) >= rejectAfterMessages {
 		p.stage(packets)
 		p.requestHandshake(now)
@@ -167,13 +167,13 @@ func (p *Peer[T]) transmit(packets []*buf.Buffer, keepalive bool) {
 		if !keepalive {
 			return
 		}
-		packets = []*buf.Buffer{p.device.NewPacket(0)}
+		packets = []*buf.Buffer{p.newKeepalive()}
 	} else if p.timers.unanswered.IsZero() {
-		p.timers.unanswered = now.Add(keepaliveTimeout + rekeyTimeout)
+		p.timers.unanswered = now.Add(p.device.options.Timings.silence())
 	}
 	batch := &outboundBatch{session: session, generation: p.generation, counter: session.counter, packets: packets}
 	session.counter += uint64(len(packets))
-	if session.counter >= rekeyAfterMessages || session.initiator && now.Sub(session.created) >= rekeyAfterTime {
+	if session.counter >= rekeyAfterMessages || session.initiator && now.Sub(session.created) >= p.device.options.Timings.rekeyAfter() {
 		p.requestHandshake(now)
 	}
 	p.timers.keepalive = time.Time{}

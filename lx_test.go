@@ -1,0 +1,107 @@
+package wireguard_test
+
+import (
+	"net/netip"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sagernet/sing-wireguard"
+	"github.com/sagernet/sing/common/buf"
+	"github.com/sagernet/sing/common/logger"
+	M "github.com/sagernet/sing/common/metadata"
+)
+
+// silentEndpoint counts the initiations and answers nothing.
+type silentEndpoint struct {
+	access      sync.Mutex
+	initiations []time.Time
+}
+
+func (e *silentEndpoint) Send(packets []*buf.Buffer) error { buf.ReleaseMulti(packets); return nil }
+func (e *silentEndpoint) Authenticated(wireguard.Source)   {}
+func (e *silentEndpoint) SendInitiation(packet *buf.Buffer) error {
+	packet.Release()
+	e.access.Lock()
+	defer e.access.Unlock()
+	e.initiations = append(e.initiations, time.Now())
+	return nil
+}
+
+func (e *silentEndpoint) count() int {
+	e.access.Lock()
+	defer e.access.Unlock()
+	return len(e.initiations)
+}
+
+func TestTimingsLimitAttempts(t *testing.T) {
+	t.Parallel()
+	device, err := wireguard.NewDevice(wireguard.Options[struct{}]{
+		Logger: logger.NOP(), PrivateKey: [32]byte{1}, MTU: 1280, Workers: 1,
+		Timings: wireguard.Timings{
+			RekeyTimeout:         wireguard.Range{Min: 1, Max: 1},
+			MaxHandshakeAttempts: wireguard.Range{Min: 1, Max: 1},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer device.Close()
+	endpoint := new(silentEndpoint)
+	err = device.SetPeers([]wireguard.PeerOptions{{
+		PublicKey: [32]byte{9}, Endpoint: endpoint,
+		AllowedIPs: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")},
+	}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	device.Start()
+	if !device.Peer([32]byte{9}).RequestHandshake() {
+		t.Fatal("the handshake was not started")
+	}
+	if device.Peer([32]byte{9}).RequestHandshake() {
+		t.Fatal("a second handshake was started next to the first")
+	}
+	time.Sleep(6 * time.Second)
+	if count := endpoint.count(); count != 3 { // the limit and two more, as amneziawg-go
+		t.Fatalf("%d initiations, want 3", count)
+	}
+}
+
+func TestRequestHandshakeKeepsSession(t *testing.T) {
+	t.Parallel()
+	client, server := newNode(t, 1), newNode(t, 1)
+	clientIP, serverIP := netip.MustParsePrefix("fd00::1/128"), netip.MustParsePrefix("fd00::2/128")
+	for _, side := range []struct {
+		local, remote *node
+		allowed       netip.Prefix
+		address       M.Socksaddr
+	}{{server, client, clientIP, M.Socksaddr{}}, {client, server, serverIP, M.ParseSocksaddrHostPort("127.0.0.1", server.port)}} {
+		err := side.local.SetPeers([]wireguard.PeerOptions{{
+			PublicKey: side.remote.public, AllowedIPs: []netip.Prefix{side.allowed},
+			Endpoint: side.local.transport.Endpoint(side.address, [3]byte{}),
+		}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		side.local.Start()
+	}
+	exchange(t, client, server, clientIP.Addr(), serverIP.Addr())
+	peer := client.Peer(server.public)
+	peer.RequestHandshake()
+	if !peer.Active() {
+		t.Fatal("the session was dropped")
+	}
+	exchange(t, client, server, clientIP.Addr(), serverIP.Addr())
+}
+
+func TestRangePick(t *testing.T) {
+	t.Parallel()
+	seen := make(map[uint32]bool)
+	for range 200 {
+		seen[wireguard.Range{Min: 3, Max: 5}.Pick()] = true
+	}
+	if len(seen) != 3 || !seen[3] || !seen[4] || !seen[5] {
+		t.Fatalf("picked %v", seen)
+	}
+}

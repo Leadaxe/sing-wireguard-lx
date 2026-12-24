@@ -26,6 +26,7 @@ type timers struct {
 	retry, giveUp                     time.Time
 	unanswered, keepalive, persistent time.Time
 	erase                             time.Time
+	attempts, limit                   uint32 // lx: AmneziaWG 3.x max_handshake_attempts of this cycle
 }
 
 func (p *Peer[T]) schedule() {
@@ -53,15 +54,16 @@ func (p *Peer[T]) requestHandshake(now time.Time) {
 		return
 	}
 	t.retry = now
-	if earliest := p.lastInitiated.Add(rekeyTimeout); earliest.After(now) {
+	if earliest := p.lastInitiated.Add(p.device.options.Timings.spacing()); earliest.After(now) {
 		t.retry = earliest
 	}
 	t.giveUp = now.Add(handshakeTimeout)
+	t.attempts, t.limit = 0, p.device.options.Timings.MaxHandshakeAttempts.Pick() // lx
 	p.schedule()
 }
 
 func (p *Peer[T]) authenticated(now time.Time) {
-	if interval := p.options.PersistentKeepalive; interval != 0 {
+	if interval := p.persistentKeepalive(); interval != 0 {
 		p.timers.persistent = now.Add(interval)
 	}
 }
@@ -85,7 +87,7 @@ func (p *Peer[T]) tick() {
 	}
 	if due(t.unanswered, now) {
 		t.unanswered = time.Time{}
-		p.device.options.Logger.Debug(p, ": no response for ", keepaliveTimeout+rekeyTimeout)
+		p.device.options.Logger.Debug(p, ": no response to the packets sent")
 		p.requestHandshake(now)
 	}
 	keepalive := due(t.keepalive, now) || due(t.persistent, now)
@@ -96,11 +98,11 @@ func (p *Peer[T]) tick() {
 	var packet []byte
 	var retry bool
 	if due(t.retry, now) {
-		if due(t.giveUp, now) {
+		if p.device.options.Timings.giveUp(t.limit, t.attempts, t.giveUp, now) {
 			if len(p.staged) != 0 {
-				p.device.options.Logger.Warn(p, ": handshake timed out after ", handshakeTimeout, ", queued packets dropped: ", len(p.staged))
+				p.device.options.Logger.Warn(p, ": handshake timed out after ", t.attempts, " attempts, queued packets dropped: ", len(p.staged))
 			} else {
-				p.device.options.Logger.Debug(p, ": handshake timed out after ", handshakeTimeout)
+				p.device.options.Logger.Debug(p, ": handshake timed out after ", t.attempts, " attempts")
 			}
 			p.forgetInitiation()
 			buf.ReleaseMulti(p.takeStaged())
@@ -110,7 +112,8 @@ func (p *Peer[T]) tick() {
 		} else {
 			retry = p.initiation != nil
 			packet = p.initiate(now)
-			t.retry = now.Add(rekeyTimeout + rand.N(334*time.Millisecond))
+			t.attempts++
+			t.retry = now.Add(p.device.options.Timings.retransmit() + rand.N(334*time.Millisecond))
 		}
 	}
 	p.schedule()

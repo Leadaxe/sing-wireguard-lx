@@ -1,0 +1,152 @@
+package wireguard
+
+// lx: the seams sing-box-lx needs for AmneziaWG and WARP on top of the module.
+// Every zero value keeps the behaviour of upstream. The obfuscation itself
+// (paddings, header types, junk, header protection) lives in sing-box-lx
+// around the Endpoint and the udp.Device; here is only what cannot be reached
+// from the outside.
+
+import (
+	"math/rand/v2"
+	"time"
+
+	"github.com/sagernet/sing/common/buf"
+)
+
+// Range is an inclusive range a value is picked from at every use; the zero
+// value means "not set".
+type Range struct {
+	Min, Max uint32
+}
+
+func (r Range) isSet() bool {
+	return r != Range{}
+}
+
+// Pick returns a value of the range.
+func (r Range) Pick() uint32 {
+	if r.Max <= r.Min {
+		return r.Min
+	}
+	return r.Min + uint32(rand.Uint64N(uint64(r.Max-r.Min)+1))
+}
+
+func seconds(value uint32) time.Duration {
+	return time.Duration(value) * time.Second
+}
+
+// Timings overrides the timing constants of the protocol (AmneziaWG 3.x), in
+// seconds; MaxHandshakeAttempts counts the retries of one handshake. Where a
+// deadline combines several of them, the bound that keeps the protocol safe is
+// taken: the widest keepalive before a peer is declared silent, the narrowest
+// before a pre-emptive rekey, the upper bound of RejectAfterTime for the life
+// of a key.
+type Timings struct {
+	RekeyAfterTime       Range
+	RekeyTimeout         Range
+	RejectAfterTime      Range
+	KeepaliveTimeout     Range
+	MaxHandshakeAttempts Range
+}
+
+func (t *Timings) rekeyAfter() time.Duration {
+	if t.RekeyAfterTime.isSet() {
+		return seconds(t.RekeyAfterTime.Pick())
+	}
+	return rekeyAfterTime
+}
+
+func (t *Timings) rejectAfter() time.Duration {
+	if t.RejectAfterTime.isSet() {
+		return seconds(t.RejectAfterTime.Max)
+	}
+	return rejectAfterTime
+}
+
+func (t *Timings) retransmit() time.Duration {
+	if t.RekeyTimeout.isSet() {
+		return seconds(t.RekeyTimeout.Pick())
+	}
+	return rekeyTimeout
+}
+
+// spacing is the least time between two initiations.
+func (t *Timings) spacing() time.Duration {
+	if t.RekeyTimeout.isSet() {
+		return seconds(t.RekeyTimeout.Min)
+	}
+	return rekeyTimeout
+}
+
+func (t *Timings) keepalive() time.Duration {
+	if t.KeepaliveTimeout.isSet() {
+		return seconds(t.KeepaliveTimeout.Pick())
+	}
+	return keepaliveTimeout
+}
+
+// silence is how long sent data may stay unanswered.
+func (t *Timings) silence() time.Duration {
+	keepalive := keepaliveTimeout
+	if t.KeepaliveTimeout.isSet() {
+		keepalive = seconds(t.KeepaliveTimeout.Max)
+	}
+	return keepalive + t.retransmit()
+}
+
+// refreshReceiving is the age at which the initiator renews a key it only
+// receives with.
+func (t *Timings) refreshReceiving() time.Duration {
+	reject, keepalive := rejectAfterTime, keepaliveTimeout
+	if t.RejectAfterTime.isSet() {
+		reject = seconds(t.RejectAfterTime.Pick())
+	}
+	if t.KeepaliveTimeout.isSet() {
+		keepalive = seconds(t.KeepaliveTimeout.Min)
+	}
+	return max(0, reject-keepalive-t.spacing())
+}
+
+// giveUp reports whether a handshake that has sent attempts initiations ends:
+// the limit counts the retries that expired unanswered and has to be exceeded,
+// as in amneziawg-go, so limit+2 initiations go out. Without an override it ends by the clock, as upstream has it.
+func (t *Timings) giveUp(limit, attempts uint32, deadline, now time.Time) bool {
+	if limit != 0 {
+		return attempts > limit+1
+	}
+	return due(deadline, now)
+}
+
+func (p *Peer[T]) persistentKeepalive() time.Duration {
+	shortest, longest := p.options.PersistentKeepalive, p.options.PersistentKeepaliveMax
+	if shortest == 0 || longest <= shortest {
+		return shortest
+	}
+	return shortest + rand.N(longest-shortest+1)
+}
+
+// RequestHandshake starts a handshake and keeps the current session. The rate
+// limit of initiations applies. It reports whether a handshake was started:
+// false while one is running or the peer is stopped.
+func (p *Peer[T]) RequestHandshake() bool {
+	p.access.Lock()
+	defer p.access.Unlock()
+	if !p.enabled || !p.timers.retry.IsZero() {
+		return false
+	}
+	p.requestHandshake(time.Now())
+	return true
+}
+
+// HasIndex reports whether index is a live receiver index of this device.
+func (d *Device[T]) HasIndex(index uint32) bool {
+	return d.receiver(index) != nil
+}
+
+func (p *Peer[T]) newKeepalive() *buf.Buffer {
+	packet := p.device.NewPacket(0)
+	if prepare := p.device.options.PrepareKeepalive; prepare != nil {
+		prepare(p, packet)
+	}
+	return packet
+}

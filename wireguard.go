@@ -28,6 +28,10 @@ type Source interface {
 type Datagram struct {
 	Source Source
 	Buffer *buf.Buffer
+	// WireType is the type word a handshake message arrived with when the
+	// receiver has replaced it by the standard one: the MACs cover the word of
+	// the wire. Zero: the word was not replaced. lx: AmneziaWG.
+	WireType uint32
 }
 
 type Verdict uint8
@@ -51,6 +55,17 @@ type Options[T any] struct {
 	NewOutboundQueue func(write func(packets []*buf.Buffer)) io.Closer
 	NewPeer          func(peer *Peer[T]) T
 	ClosePeer        func(state T)
+
+	// lx:begin
+	Timings Timings
+	// HandshakeType returns the type word the message of the given standard
+	// type is sent with; the MACs are taken over it.
+	HandshakeType func(kind uint32) uint32
+	// PrepareKeepalive may pad a keepalive, which PrepareOutbound never sees.
+	PrepareKeepalive func(peer *Peer[T], packet *buf.Buffer)
+	// DisableCookies turns the under-load cookie exchange off.
+	DisableCookies bool
+	// lx:end
 }
 
 type PeerOptions struct {
@@ -59,6 +74,9 @@ type PeerOptions struct {
 	AllowedIPs          []netip.Prefix
 	Endpoint            Endpoint
 	PersistentKeepalive time.Duration
-	Hybrid              bool
-	OnSession           func() *buf.Buffer
+	// PersistentKeepaliveMax, when above PersistentKeepalive, makes the two a
+	// range the interval is picked from every time. lx: AmneziaWG 3.x.
+	PersistentKeepaliveMax time.Duration
+	Hybrid                 bool
+	OnSession              func() *buf.Buffer
 }

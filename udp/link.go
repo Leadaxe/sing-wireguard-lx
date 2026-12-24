@@ -30,7 +30,9 @@ func NewLink[T any](ctx context.Context, device *wireguard.Device[T], options Op
 		logger: options.Logger,
 		port:   port,
 	}
-	options.Device = device
+	if options.Device == nil { // lx: the device may sit behind a layer of the caller
+		options.Device = device
+	}
 	options.OnListenerError = link.listenerError
 	link.transport = NewTransport(options)
 	return link
@@ -42,7 +44,9 @@ func NewDetourLink[T any](ctx context.Context, device *wireguard.Device[T], opti
 		device: device,
 		logger: options.Logger,
 	}
-	options.Device = device
+	if options.Device == nil { // lx: the device may sit behind a layer of the caller
+		options.Device = device
+	}
 	link.transport = NewDetourTransport(options, dialer)
 	return link
 }

@@ -18,12 +18,12 @@ func (d *Device[T]) runHandshakes() {
 		if len(d.handshakes) >= cap(d.handshakes)/8 {
 			busyUntil = now.Add(time.Second)
 		}
-		d.handshake(packet.Source, packet.Buffer.Bytes(), now.Before(busyUntil))
+		d.handshake(packet.Source, packet.Buffer.Bytes(), packet.WireType, !d.options.DisableCookies && now.Before(busyUntil))
 		packet.Buffer.Release()
 	}
 }
 
-func (d *Device[T]) handshake(source Source, packet []byte, underLoad bool) {
+func (d *Device[T]) handshake(source Source, packet []byte, wireType uint32, underLoad bool) {
 	kind := binary.LittleEndian.Uint32(packet)
 	if kind == cookie.TypeReply {
 		index := binary.LittleEndian.Uint32(packet[4:])
@@ -38,7 +38,11 @@ func (d *Device[T]) handshake(source Source, packet []byte, underLoad bool) {
 	if underLoad {
 		sender = source.Identity()
 	}
+	if wireType != 0 { // lx: the MACs cover the type word of the wire
+		binary.LittleEndian.PutUint32(packet, wireType)
+	}
 	accepted, reply := d.cookies.Check(packet, sender, underLoad)
+	binary.LittleEndian.PutUint32(packet, kind)
 	if !accepted {
 		if reply != nil {
 			if err := source.Reply(d.handshakeBuffer(reply)); err != nil {
@@ -102,6 +106,9 @@ func (p *Peer[T]) initiate(now time.Time) []byte {
 	}
 	p.initiation = &initiation{index: index, state: state}
 	p.lastInitiated = now
+	if handshakeType := p.device.options.HandshakeType; handshakeType != nil { // lx
+		binary.LittleEndian.PutUint32(packet, handshakeType(noise.TypeInitiation))
+	}
 	p.cookies.AddMACs(packet)
 	p.timers.keepalive = time.Time{}
 	p.authenticated(now)
@@ -135,11 +142,14 @@ func (p *Peer[T]) respond(source Source, request *noise.Request, retry bool) {
 	endpoint.Authenticated(source)
 	p.discard(p.next)
 	p.next = &keypair{Keys: keys, index: index, created: now.Round(0)}
-	p.timers.erase = now.Add(3 * rejectAfterTime)
+	p.timers.erase = now.Add(3 * p.device.options.Timings.rejectAfter())
 	p.timers.keepalive = time.Time{}
 	p.timers.unanswered = time.Time{}
 	if request.Hybrid && retry {
 		binary.LittleEndian.PutUint32(packet, noise.TypeResponse|noise.RetryMask)
+	}
+	if handshakeType := p.device.options.HandshakeType; handshakeType != nil { // lx
+		binary.LittleEndian.PutUint32(packet, handshakeType(noise.TypeResponse))
 	}
 	p.cookies.AddMACs(packet)
 	p.authenticated(now)
@@ -167,7 +177,7 @@ func (p *Peer[T]) finish(source Source, index uint32, packet []byte) {
 	p.initiation = nil
 	p.options.Endpoint.Authenticated(source)
 	p.promote(&keypair{Keys: keys, index: index, created: now.Round(0), initiator: true})
-	p.timers.erase = now.Add(3 * rejectAfterTime)
+	p.timers.erase = now.Add(3 * p.device.options.Timings.rejectAfter())
 	p.authenticated(now)
 	p.transmit(nil, true)
 	p.access.Unlock()

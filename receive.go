@@ -91,7 +91,7 @@ func (p *Peer[T]) receive(index uint32, packets []Datagram) {
 	session := p.session(index)
 	enabled := p.enabled
 	p.access.Unlock()
-	if !enabled || session == nil || time.Since(session.created) >= rejectAfterTime {
+	if !enabled || session == nil || time.Since(session.created) >= p.device.options.Timings.rejectAfter() {
 		releaseDatagrams(packets)
 		return
 	}
@@ -180,9 +180,9 @@ func (p *Peer[T]) accept(batch *inboundBatch, inbound *inboundPackets) func([]*b
 	}
 	p.timers.unanswered = time.Time{}
 	if (len(inbound.matched) > 0 || len(inbound.unmatched) > 0) && p.timers.keepalive.IsZero() {
-		p.timers.keepalive = now.Add(keepaliveTimeout)
+		p.timers.keepalive = now.Add(p.device.options.Timings.keepalive())
 	}
-	if session == p.current && session.initiator && now.Sub(session.created) > rejectAfterTime-keepaliveTimeout-rekeyTimeout {
+	if session == p.current && session.initiator && now.Sub(session.created) > p.device.options.Timings.refreshReceiving() {
 		p.requestHandshake(now)
 	}
 	p.authenticated(now)
