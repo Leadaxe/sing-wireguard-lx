@@ -143,6 +143,19 @@ func (d *Device[T]) HasIndex(index uint32) bool {
 	return d.receiver(index) != nil
 }
 
+// ResponseSender is an Endpoint that wants to tell a handshake response from
+// data: their type words may be any with HandshakeType.
+type ResponseSender interface {
+	SendResponse(packet *buf.Buffer) error
+}
+
+func sendResponse(endpoint Endpoint, packet *buf.Buffer) error {
+	if sender, isSender := endpoint.(ResponseSender); isSender {
+		return sender.SendResponse(packet)
+	}
+	return endpoint.Send([]*buf.Buffer{packet})
+}
+
 func (p *Peer[T]) newKeepalive() *buf.Buffer {
 	packet := p.device.NewPacket(0)
 	if prepare := p.device.options.PrepareKeepalive; prepare != nil {

@@ -157,7 +157,7 @@ func (p *Peer[T]) respond(source Source, request *noise.Request, retry bool) {
 	p.writers.Add(1)
 	p.access.Unlock()
 	defer p.writers.Done()
-	if err := endpoint.Send([]*buf.Buffer{p.device.handshakeBuffer(packet)}); err != nil && !E.IsClosedOrCanceled(err) {
+	if err := sendResponse(endpoint, p.device.handshakeBuffer(packet)); err != nil && !E.IsClosedOrCanceled(err) { // lx: upstream uses Send
 		p.device.options.Logger.Warn(E.Cause(err, p, ": send handshake response"))
 	}
 }
