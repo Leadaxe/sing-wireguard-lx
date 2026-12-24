@@ -39,7 +39,9 @@ func (s *source) Identity() []byte {
 }
 
 func (s *source) Reply(packet *buf.Buffer) error {
-	copy(packet.Bytes()[1:4], s.reserved[:])
+	if s.reserved != [3]byte{} { // lx: a layer may have put bytes of its own there
+		copy(packet.Bytes()[1:4], s.reserved[:])
+	}
 	size := packet.Len()
 	err := s.socket.batch.write(s.socket, []*buf.Buffer{packet}, s.address, s.local)
 	if err == nil && s.binding.options.OnActivity != nil {
