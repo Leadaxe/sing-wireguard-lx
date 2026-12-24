@@ -33,7 +33,7 @@ func ListenPair(ctx context.Context, listener Listener, logger logger.Logger, po
 		socket4, err4 := listenSocket(ctx, "udp4", netip.AddrPortFrom(netip.IPv4Unspecified(), port), listenerControl, options)
 		if err4 == nil {
 			sharedPort = socket4.LocalPort()
-		} else if !allowPartial && !E.IsMulti(err4, syscall.EAFNOSUPPORT) {
+		} else if !allowPartial && !familyUnavailable(err4) {
 			return pair, E.Cause(err4, "listen UDP4")
 		}
 		socket6, err6 := listenSocket(ctx, "udp6", netip.AddrPortFrom(netip.IPv6Unspecified(), sharedPort), listenerControl, options)
@@ -45,7 +45,7 @@ func ListenPair(ctx context.Context, listener Listener, logger logger.Logger, po
 				socket4.Close()
 				continue
 			}
-			if !allowPartial && !E.IsMulti(err6, syscall.EAFNOSUPPORT) {
+			if !allowPartial && !familyUnavailable(err6) {
 				socket4.Close()
 				return pair, E.Cause(err6, "listen UDP6")
 			}

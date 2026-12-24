@@ -80,8 +80,10 @@ func (l *Link[T]) Suspend() {
 		return
 	}
 	l.running = false
-	l.device.Suspend()
+	// lx: the sockets first: the device waits for the sends under way, and one
+	// into a dead detour ends only with its socket.
 	l.transport.Unbind()
+	l.device.Suspend()
 }
 
 func (l *Link[T]) Rebind() error {

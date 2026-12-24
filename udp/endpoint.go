@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/sagernet/sing-wireguard"
+	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/buf"
 	E "github.com/sagernet/sing/common/exceptions"
 	M "github.com/sagernet/sing/common/metadata"
@@ -79,6 +80,24 @@ func (e *endpoint) SendInitiation(packet *buf.Buffer) error {
 	return e.send([]*buf.Buffer{packet}, true)
 }
 
+// SendHandshake sends the datagrams that go ahead of an initiation and the
+// initiation behind them: one choice of the destination for all, each a send of
+// its own, and the first that fails ends the attempt. lx
+func (e *endpoint) SendHandshake(packets []*buf.Buffer) error {
+	return e.send(packets, true)
+}
+
+func (b *binding) sendEach(batch *packetBatch, packets []*buf.Buffer, destination M.Socksaddr, local packetInfo) error {
+	for i := range packets {
+		err := b.send(batch, packets[i:i+1], destination, local)
+		if err != nil {
+			buf.ReleaseMulti(packets[i+1:])
+			return err
+		}
+	}
+	return nil
+}
+
 func (e *endpoint) send(packets []*buf.Buffer, initiation bool) error {
 	e.access.Lock()
 	b := e.transport.current.Load()
@@ -120,6 +139,9 @@ func (e *endpoint) send(packets []*buf.Buffer, initiation bool) error {
 		}
 	}
 	if !destination.IsDomain() {
+		if initiation { // lx
+			return b.sendEach(&e.batch, packets, destination, local)
+		}
 		return b.send(&e.batch, packets, destination, local)
 	}
 	addresses, err := lookup()
@@ -136,10 +158,10 @@ func (e *endpoint) send(packets []*buf.Buffer, initiation bool) error {
 	}
 	var sent bool
 	for _, address := range addresses[:len(addresses)-1] {
-		err = b.send(&e.batch, []*buf.Buffer{packets[0].ToOwned()}, M.SocksaddrFrom(address.Unmap(), destination.Port), packetInfo{})
+		err = b.sendEach(&e.batch, common.Map(packets, (*buf.Buffer).ToOwned), M.SocksaddrFrom(address.Unmap(), destination.Port), packetInfo{})
 		sent = sent || err == nil
 	}
-	err = b.send(&e.batch, packets, M.SocksaddrFrom(addresses[len(addresses)-1].Unmap(), destination.Port), packetInfo{})
+	err = b.sendEach(&e.batch, packets, M.SocksaddrFrom(addresses[len(addresses)-1].Unmap(), destination.Port), packetInfo{})
 	if sent {
 		return nil
 	}
