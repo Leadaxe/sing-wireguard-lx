@@ -149,9 +149,34 @@ func (p *Peer[T]) renewReplaced(now time.Time) {
 	if !p.replaced || p.initiation != nil {
 		return
 	}
-	p.replaced = false
+	p.replaced, p.patient = false, false
 	p.requestHandshake(now)
 	p.initiateSoon(now, answerTime)
+}
+
+// awaitAnswer sets the moment at which the data being sent counts as unanswered.
+// On a new socket in the same network that is a second away, not 15.
+func (p *Peer[T]) awaitAnswer(now time.Time) {
+	silence := p.device.options.Timings.silence()
+	if p.patient {
+		silence = min(silence, answerTime)
+	}
+	deadline := now.Add(silence)
+	if p.timers.unanswered.IsZero() || deadline.Before(p.timers.unanswered) {
+		p.timers.unanswered = deadline
+	}
+}
+
+// settleReplaced takes the mark of a new socket off a peer that is stopped: the
+// socket is closed, and the next one is opened in the network it knows. Where no
+// data has asked the server about the session in this network yet, the session
+// goes with the mark, or the wake would find the server silent.
+func (p *Peer[T]) settleReplaced() {
+	if p.replaced && !p.patient {
+		p.dropKeys()
+		p.lastInitiated = time.Time{}
+	}
+	p.replaced, p.patient = false, false
 }
 
 // initiateSoon moves the next initiation ahead of its time, to gap after the last.
@@ -194,26 +219,37 @@ const initiationGap = 100 * time.Millisecond
 // answer to the first is of no use once it has been repeated.
 const answerTime = time.Second
 
+// sameNetworkGrace is how fresh a session has to be for a new socket in the same
+// network to go on with it before a handshake.
+const sameNetworkGrace = 5 * time.Second
+
 // SocketReplaced tells the peers that they send from another socket.
 // answersLost: what was on its way to the old one is lost, so an initiation that
 // waits for its answer is repeated at once; otherwise its answer is given
 // answerTime. Many calls in a row make one repetition, and the handshake gives
 // up when it would have without them.
-func (d *Device[T]) SocketReplaced(answersLost bool) {
+// sameNetwork: the interface is the one of the last socket. A session made a
+// moment ago is known to the server at this address, so the data is given a
+// second to be answered before a handshake is made: AmneziaWG sends a burst of
+// decoys and junk with each, and Android announces every change twice.
+func (d *Device[T]) SocketReplaced(answersLost bool, sameNetwork bool) {
 	d.access.Lock()
 	defer d.access.Unlock()
 	now := time.Now()
 	for _, peer := range d.network.Load().order {
 		peer.access.Lock()
 		if peer.enabled {
+			unasked := peer.replaced && !peer.patient // of the change before
 			peer.replaced = true
+			peer.patient = sameNetwork && !unasked && peer.initiation == nil &&
+				peer.current != nil && now.Sub(peer.current.created) < sameNetworkGrace
 			if peer.initiation != nil {
 				gap := answerTime
 				if answersLost {
 					gap = initiationGap
 				}
 				peer.initiateSoon(now, gap)
-			} else if !peer.timers.unanswered.IsZero() {
+			} else if !peer.patient && !peer.timers.unanswered.IsZero() {
 				peer.renewReplaced(now) // the data is out already, and there may be no more
 			}
 		}

@@ -175,7 +175,7 @@ func (p *Peer[T]) finish(source Source, index uint32, packet []byte) {
 	}
 	now := time.Now()
 	p.initiation = nil
-	p.replaced = false // lx: the answer has found this socket
+	p.replaced, p.patient = false, false // lx: the answer has found this socket
 	p.options.Endpoint.Authenticated(source)
 	p.promote(&keypair{Keys: keys, index: index, created: now.Round(0), initiator: true})
 	p.timers.erase = now.Add(3 * p.device.options.Timings.rejectAfter())

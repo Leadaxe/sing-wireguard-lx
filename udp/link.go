@@ -13,15 +13,16 @@ import (
 )
 
 type Link[T any] struct {
-	ctx       context.Context
-	device    *wireguard.Device[T]
-	transport *Transport
-	logger    logger.Logger
-	port      uint16
-	lastPort  uint16 // lx: the port the socket had, see bind
-	access    sync.Mutex
-	running   bool
-	closed    bool
+	ctx         context.Context
+	device      *wireguard.Device[T]
+	transport   *Transport
+	logger      logger.Logger
+	port        uint16
+	lastPort    uint16 // lx: the port the socket had, see bind
+	access      sync.Mutex
+	running     bool
+	sameNetwork bool // lx: see RebindSameNetwork
+	closed      bool
 }
 
 func NewLink[T any](ctx context.Context, device *wireguard.Device[T], options Options, port uint16) *Link[T] {
@@ -105,7 +106,7 @@ func (l *Link[T]) rebindLocked() error {
 	l.device.Refresh()
 	// lx: a listening socket on the same port gets the answers to the last one; a
 	// connected socket and a detour (port 0) are opened by the next send only
-	l.device.SocketReplaced(l.lastPort == 0 || l.lastPort != previousPort)
+	l.device.SocketReplaced(l.lastPort == 0 || l.lastPort != previousPort, l.sameNetwork)
 	return nil
 }
 

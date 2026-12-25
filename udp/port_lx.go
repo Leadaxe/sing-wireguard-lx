@@ -11,6 +11,7 @@ package udp
 import (
 	"cmp"
 	"net"
+	"time"
 
 	"github.com/sagernet/sing/common/control"
 	M "github.com/sagernet/sing/common/metadata"
@@ -29,9 +30,19 @@ func (l *Link[T]) bind() error {
 	return nil
 }
 
-// replace opens another socket in the place of the one in use.
+// sendPatience is how long a replacement waits for the sends under way.
+const sendPatience = 100 * time.Millisecond
+
+// replace opens another socket in the place of the one in use. It lets the sends
+// under way finish; one that hangs ends with its socket.
 func (l *Link[T]) replace(fresh bool) error {
-	l.transport.gate.Lock()
+	if previous := l.transport.current.Load(); previous != nil {
+		impatience := time.AfterFunc(sendPatience, previous.close)
+		l.transport.gate.Lock()
+		impatience.Stop()
+	} else {
+		l.transport.gate.Lock()
+	}
 	defer l.transport.gate.Unlock()
 	if fresh {
 		l.lastPort = 0
@@ -43,7 +54,8 @@ func (l *Link[T]) replace(fresh bool) error {
 	return l.bind()
 }
 
-// settled is the binding in use, after a replacement under way.
+// settled waits for a replacement under way and returns the binding in use.
+// A send asks only when it has found none, or one that has been replaced.
 func (t *Transport) settled() *binding {
 	t.gate.RLock()
 	defer t.gate.RUnlock()
@@ -73,6 +85,19 @@ func (b *binding) release() {
 	if b.mode != modeDetour {
 		b.gate.RUnlock()
 	}
+}
+
+// RebindSameNetwork is Rebind where the interface is the one of the last socket:
+// the server is expected to go on with the session (Device.SocketReplaced).
+func (l *Link[T]) RebindSameNetwork() error {
+	l.access.Lock()
+	defer l.access.Unlock()
+	if !l.running {
+		return nil
+	}
+	l.sameNetwork = true
+	defer func() { l.sameNetwork = false }()
+	return l.rebindLocked()
 }
 
 // RebindFresh is Rebind on another port, unless the port is configured. It

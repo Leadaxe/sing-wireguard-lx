@@ -100,7 +100,10 @@ func (b *binding) sendEach(batch *packetBatch, packets []*buf.Buffer, destinatio
 
 func (e *endpoint) send(packets []*buf.Buffer, initiation bool) error {
 	e.access.Lock()
-	b := e.transport.settled() // lx: upstream: current.Load()
+	b := e.transport.current.Load()
+	if b == nil {
+		b = e.transport.settled() // lx
+	}
 	if b == nil {
 		e.access.Unlock()
 		buf.ReleaseMulti(packets)

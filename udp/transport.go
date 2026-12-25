@@ -158,6 +158,11 @@ func (t *Transport) Unbind() {
 	if b == nil {
 		return
 	}
+	b.close()
+}
+
+// close may run more than once. lx: upstream has it in Unbind
+func (b *binding) close() {
 	b.cancel()
 	b.dialAccess.Lock()
 	for _, socket := range b.sockets {

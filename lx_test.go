@@ -135,16 +135,16 @@ func newSilentDevice(t *testing.T) (*wireguard.Device[struct{}], *silentEndpoint
 func TestSocketReplaced(t *testing.T) {
 	t.Parallel()
 	device, endpoint, expect := newSilentDevice(t)
-	device.SocketReplaced(true)
+	device.SocketReplaced(true, false)
 	expect(0)
 	device.Peer([32]byte{9}).RequestHandshake()
 	expect(1)
 	for range 10 {
-		device.SocketReplaced(true)
+		device.SocketReplaced(true, false)
 	}
 	expect(2)
 	for range 10 {
-		device.SocketReplaced(false)
+		device.SocketReplaced(false, false)
 	}
 	expect(2)
 	time.Sleep(400 * time.Millisecond)
@@ -167,10 +167,9 @@ func (e *countingEndpoint) SendInitiation(packet *buf.Buffer) error {
 	return e.Endpoint.SendInitiation(packet)
 }
 
-// The first data on a new socket takes a handshake along, once for the socket;
-// the session is kept, and a second lies between two handshakes.
-func TestDataOnNewSocket(t *testing.T) {
-	t.Parallel()
+// newCountedPair returns a client with a session on a server.
+func newCountedPair(t *testing.T) *countedPair {
+	t.Helper()
 	client, server := newNode(t, 1), newNode(t, 1)
 	clientIP, serverIP := netip.MustParsePrefix("fd00::1/128"), netip.MustParsePrefix("fd00::2/128")
 	endpoint := &countingEndpoint{Endpoint: client.transport.Endpoint(M.ParseSocksaddrHostPort("127.0.0.1", server.port), [3]byte{})}
@@ -189,38 +188,103 @@ func TestDataOnNewSocket(t *testing.T) {
 		side.local.Start()
 	}
 	exchange(t, client, server, clientIP.Addr(), serverIP.Addr())
-	write := func() {
-		packet := make([]byte, 40)
-		packet[0], packet[6] = 0x60, 59
-		copy(packet[8:], clientIP.Addr().AsSlice())
-		copy(packet[24:], serverIP.Addr().AsSlice())
-		client.WritePackets([][]byte{packet})
+	return &countedPair{client: client, server: server, endpoint: endpoint, clientIP: clientIP.Addr(), serverIP: serverIP.Addr()}
+}
+
+type countedPair struct {
+	client, server     *node
+	endpoint           *countingEndpoint
+	clientIP, serverIP netip.Addr
+}
+
+// write sends a packet that gets no answer.
+func (p *countedPair) write() {
+	packet := make([]byte, 40)
+	packet[0], packet[6] = 0x60, 59
+	copy(packet[8:], p.clientIP.AsSlice())
+	copy(packet[24:], p.serverIP.AsSlice())
+	p.client.WritePackets([][]byte{packet})
+}
+
+func (p *countedPair) active() bool { return p.client.Peer(p.server.public).Active() }
+
+func (p *countedPair) expect(t *testing.T, after time.Duration, count int32) {
+	t.Helper()
+	time.Sleep(after)
+	if actual := p.endpoint.initiations.Load(); actual != count {
+		t.Fatalf("%d initiations, expected %d", actual, count)
 	}
-	expect := func(after time.Duration, count int32) {
-		t.Helper()
-		time.Sleep(after)
-		if actual := endpoint.initiations.Load(); actual != count {
-			t.Fatalf("%d initiations, expected %d", actual, count)
-		}
-	}
-	expect(1100*time.Millisecond, 1)
-	client.SocketReplaced(false) // the packet above has no answer
-	expect(400*time.Millisecond, 2)
+}
+
+// The first data on a new socket takes a handshake along, once for the socket;
+// the session is kept, and a second lies between two handshakes.
+func TestDataOnNewSocket(t *testing.T) {
+	t.Parallel()
+	p := newCountedPair(t)
+	p.expect(t, 1100*time.Millisecond, 1)
+	p.client.SocketReplaced(false, false) // the packet of the exchange has no answer
+	p.expect(t, 400*time.Millisecond, 2)
 	time.Sleep(700 * time.Millisecond)
-	client.SocketReplaced(false)
-	expect(400*time.Millisecond, 2) // nothing sent since
-	write()
-	if !client.Peer(server.public).Active() {
+	p.client.SocketReplaced(false, false)
+	p.expect(t, 400*time.Millisecond, 2) // nothing sent since
+	p.write()
+	if !p.active() {
 		t.Fatal("the session was dropped")
 	}
-	expect(400*time.Millisecond, 3)
-	write()
-	expect(1100*time.Millisecond, 3) // one for a socket
-	client.SocketReplaced(false)
-	write()
-	expect(200*time.Millisecond, 4)
-	client.SocketReplaced(false)
-	write()
-	expect(300*time.Millisecond, 4) // less than a second after the last
-	expect(900*time.Millisecond, 5)
+	p.expect(t, 400*time.Millisecond, 3)
+	p.write()
+	p.expect(t, 1100*time.Millisecond, 3) // one for a socket
+	p.client.SocketReplaced(false, false)
+	p.write()
+	p.expect(t, 200*time.Millisecond, 4)
+	p.client.SocketReplaced(false, false)
+	p.write()
+	p.expect(t, 300*time.Millisecond, 4) // less than a second after the last
+	p.expect(t, 900*time.Millisecond, 5)
+}
+
+// On a new socket in the same network a session made a moment ago goes on
+// without a handshake while the server answers, and has a second to do so.
+func TestDataInSameNetwork(t *testing.T) {
+	t.Parallel()
+	p := newCountedPair(t)
+	p.client.SocketReplaced(false, true)
+	p.write()
+	exchange(t, p.server, p.client, p.serverIP, p.clientIP) // the answer
+	p.expect(t, 1300*time.Millisecond, 1)
+	p.client.SocketReplaced(false, true)
+	p.write()
+	p.expect(t, 700*time.Millisecond, 1)
+	p.expect(t, 700*time.Millisecond, 2) // no answer
+	time.Sleep(700 * time.Millisecond)
+	// A change that no data has met yet is not forgotten by an update that follows.
+	p.client.SocketReplaced(false, false)
+	p.client.SocketReplaced(false, true)
+	p.write()
+	p.expect(t, 400*time.Millisecond, 3)
+}
+
+// The mark of a new socket ends with a sleep. The session outlives it only where
+// the server has been asked about it in this network.
+func TestSleepOnNewSocket(t *testing.T) {
+	t.Parallel()
+	p := newCountedPair(t)
+	exchange(t, p.server, p.client, p.serverIP, p.clientIP)
+	p.client.SocketReplaced(false, true)
+	p.client.Suspend()
+	p.client.Start()
+	if !p.active() {
+		t.Fatal("the session was dropped in the same network")
+	}
+	p.write()
+	p.expect(t, 1300*time.Millisecond, 1) // the mark is gone, 15 seconds again
+	exchange(t, p.server, p.client, p.serverIP, p.clientIP)
+	p.client.SocketReplaced(false, false)
+	p.client.Suspend()
+	p.client.Start()
+	if p.active() {
+		t.Fatal("the session of the last network was kept")
+	}
+	p.write()
+	p.expect(t, 400*time.Millisecond, 2)
 }

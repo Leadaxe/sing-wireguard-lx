@@ -30,6 +30,7 @@ type Peer[T any] struct {
 	lastAccepted            time.Time
 	lastInitiated           time.Time
 	replaced                bool // lx: the socket, see SocketReplaced
+	patient                 bool // lx: and the session is expected to go on
 	initiation              *initiation
 	previous, current, next *keypair
 	staged                  []*buf.Buffer
@@ -141,6 +142,7 @@ func (p *Peer[T]) stop(remove bool) {
 		p.timers.timer.Stop()
 	}
 	p.timers = timers{}
+	p.settleReplaced() // lx
 	p.resetOutbound(p.device.network.Load().generation + 1)
 	if remove {
 		p.dropKeys()

@@ -173,6 +173,9 @@ func (p *Peer[T]) accept(batch *inboundBatch, inbound *inboundPackets) func([]*b
 
 	now := time.Now()
 	p.options.Endpoint.Authenticated(source)
+	if p.patient { // lx: the session does go on
+		p.replaced, p.patient = false, false
+	}
 	established := session == p.next
 	if established {
 		p.forgetInitiation()
