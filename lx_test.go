@@ -199,3 +199,83 @@ func TestRequestHandshakeAfterNewSocket(t *testing.T) {
 	peer.RequestHandshake()
 	expect(2)
 }
+
+// mutedEndpoint loses everything while it is muted and counts the initiations.
+type mutedEndpoint struct {
+	wireguard.Endpoint
+	muted       atomic.Bool
+	initiations atomic.Int32
+}
+
+func (e *mutedEndpoint) Send(packets []*buf.Buffer) error {
+	if e.muted.Load() {
+		buf.ReleaseMulti(packets)
+		return nil
+	}
+	return e.Endpoint.Send(packets)
+}
+
+func (e *mutedEndpoint) SendInitiation(packet *buf.Buffer) error {
+	e.initiations.Add(1)
+	if e.muted.Load() {
+		packet.Release()
+		return nil
+	}
+	return e.Endpoint.SendInitiation(packet)
+}
+
+// A server that says nothing to the session after a new socket gets a handshake
+// after a second, once for the socket; the session is kept.
+func TestSilenceAfterNewSocket(t *testing.T) {
+	t.Parallel()
+	client, server := newNode(t, 1), newNode(t, 1)
+	clientIP, serverIP := netip.MustParsePrefix("fd00::1/128"), netip.MustParsePrefix("fd00::2/128")
+	endpoint := &mutedEndpoint{Endpoint: client.transport.Endpoint(M.ParseSocksaddrHostPort("127.0.0.1", server.port), [3]byte{})}
+	for _, side := range []struct {
+		local    *node
+		public   [32]byte
+		allowed  netip.Prefix
+		endpoint wireguard.Endpoint
+	}{{server, client.public, clientIP, server.transport.Endpoint(M.Socksaddr{}, [3]byte{})}, {client, server.public, serverIP, endpoint}} {
+		err := side.local.SetPeers([]wireguard.PeerOptions{{
+			PublicKey: side.public, AllowedIPs: []netip.Prefix{side.allowed}, Endpoint: side.endpoint,
+		}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		side.local.Start()
+	}
+	exchange(t, client, server, clientIP.Addr(), serverIP.Addr())
+	write := func() {
+		packet := make([]byte, 40)
+		packet[0], packet[6] = 0x60, 59
+		copy(packet[8:], clientIP.Addr().AsSlice())
+		copy(packet[24:], serverIP.Addr().AsSlice())
+		client.WritePackets([][]byte{packet})
+	}
+	expect := func(after time.Duration, count int32) {
+		t.Helper()
+		time.Sleep(after)
+		if actual := endpoint.initiations.Load(); actual != count {
+			t.Fatalf("%d initiations, expected %d", actual, count)
+		}
+	}
+	endpoint.muted.Store(true)
+	write()
+	expect(1500*time.Millisecond, 1) // the same socket: 15 seconds
+	client.SocketReplaced(false)
+	expect(1500*time.Millisecond, 1) // nothing sent
+	endpoint.muted.Store(false)
+	client.SocketReplaced(false)
+	endpoint.muted.Store(true)
+	write()
+	expect(500*time.Millisecond, 1)
+	endpoint.muted.Store(false)
+	if !client.Peer(server.public).Active() {
+		t.Fatal("the session was dropped")
+	}
+	expect(time.Second, 2)
+	endpoint.muted.Store(true)
+	write()
+	expect(1500*time.Millisecond, 2) // one for a socket
+}

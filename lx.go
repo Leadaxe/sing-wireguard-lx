@@ -137,13 +137,29 @@ func (p *Peer[T]) RequestHandshake() bool {
 	if !p.enabled || !t.retry.IsZero() && (p.initiation != nil || !p.replaced) {
 		return false
 	}
-	now := time.Now()
+	p.renewSession(time.Now())
+	return true
+}
+
+// renewSession requests a handshake because the server does not take the
+// session. The first one after a new socket does not wait for the spacing.
+func (p *Peer[T]) renewSession(now time.Time) {
 	p.requestHandshake(now)
-	if p.replaced {
+	if p.replaced && p.initiation == nil {
 		p.replaced = false
 		p.initiateSoon(now, initiationGap)
 	}
-	return true
+}
+
+// silence is how long the data being sent may stay unanswered. A server that
+// does not know the session at the new address may say nothing at all, so after
+// a new socket it is short, until that has led to a handshake.
+func (p *Peer[T]) silence() time.Duration {
+	silence := p.device.options.Timings.silence()
+	if p.replaced {
+		return min(silence, silenceAfterReplace)
+	}
+	return silence
 }
 
 // initiateSoon moves the next initiation ahead of its time, to gap after the last.
@@ -182,6 +198,10 @@ const initiationGap = 100 * time.Millisecond
 // answerTime is how long an initiation may wait for its answer once its socket
 // has been replaced by one that would get it.
 const answerTime = 300 * time.Millisecond
+
+// silenceAfterReplace takes the place of the 15 seconds of the protocol once
+// after every new socket.
+const silenceAfterReplace = time.Second
 
 // SocketReplaced tells the peers that they send from another socket.
 // answersLost: what was on its way to the old one is lost, so an initiation that

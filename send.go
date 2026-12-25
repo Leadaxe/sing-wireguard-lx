@@ -168,8 +168,8 @@ func (p *Peer[T]) transmit(packets []*buf.Buffer, keepalive bool) {
 			return
 		}
 		packets = []*buf.Buffer{p.newKeepalive()}
-	} else if p.timers.unanswered.IsZero() {
-		p.timers.unanswered = now.Add(p.device.options.Timings.silence())
+	} else if deadline := now.Add(p.silence()); p.timers.unanswered.IsZero() || p.replaced && deadline.Before(p.timers.unanswered) { // lx: upstream: Timings.silence(), and the first deadline stays
+		p.timers.unanswered = deadline
 	}
 	batch := &outboundBatch{session: session, generation: p.generation, counter: session.counter, packets: packets}
 	session.counter += uint64(len(packets))
