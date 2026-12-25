@@ -53,6 +53,7 @@ type Transport struct {
 	current     atomic.Pointer[binding]
 	generation  uint64
 	readers     sync.WaitGroup
+	localPorts  [2]atomic.Uint32 // lx: of the connected sockets, see dialConnected
 }
 
 type binding struct {
@@ -192,7 +193,7 @@ func (b *binding) dial(index int, destination M.Socksaddr) (*Socket, error) {
 			listenerControl = b.options.Listener.UDPListenerControl()
 		}
 		var err error
-		socket, err = dialSocket(b.ctx, destination, listenerControl, b.readOptions)
+		socket, err = b.dialConnected(index, destination, listenerControl) // lx: upstream: dialSocket(b.ctx, destination, listenerControl, b.readOptions)
 		if err != nil {
 			return nil, err
 		}

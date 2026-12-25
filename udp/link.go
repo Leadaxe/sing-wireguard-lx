@@ -18,6 +18,7 @@ type Link[T any] struct {
 	transport *Transport
 	logger    logger.Logger
 	port      uint16
+	lastPort  uint16 // lx: the port the socket had, see bind
 	access    sync.Mutex
 	running   bool
 	closed    bool
@@ -64,7 +65,7 @@ func (l *Link[T]) Start() error {
 	if l.running {
 		return nil
 	}
-	_, err := l.transport.Bind(l.ctx, l.port)
+	err := l.bind() // lx: upstream: l.transport.Bind(l.ctx, l.port)
 	if err != nil {
 		return err
 	}
@@ -96,7 +97,7 @@ func (l *Link[T]) Rebind() error {
 }
 
 func (l *Link[T]) rebindLocked() error {
-	_, err := l.transport.Bind(l.ctx, l.port)
+	err := l.bind() // lx: upstream: l.transport.Bind(l.ctx, l.port)
 	if err != nil {
 		return err
 	}

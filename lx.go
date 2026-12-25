@@ -138,6 +138,22 @@ func (p *Peer[T]) RequestHandshake() bool {
 	return true
 }
 
+// DropSessions forgets the keys and the pending handshake of every peer, so the
+// next packet starts a handshake, with no wait for the spacing of initiations.
+// It is meant for a suspended device whose network has gone: a server behind a
+// balancer does not know the session at the address the client comes back from,
+// and the silence would last until the unanswered timer, 15 seconds.
+func (d *Device[T]) DropSessions() {
+	d.access.Lock()
+	defer d.access.Unlock()
+	for _, peer := range d.network.Load().order {
+		peer.access.Lock()
+		peer.dropKeys()
+		peer.lastInitiated = time.Time{}
+		peer.access.Unlock()
+	}
+}
+
 // HasIndex reports whether index is a live receiver index of this device.
 func (d *Device[T]) HasIndex(index uint32) bool {
 	return d.receiver(index) != nil
