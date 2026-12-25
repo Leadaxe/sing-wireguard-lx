@@ -129,8 +129,9 @@ func newSilentDevice(t *testing.T) (*wireguard.Device[struct{}], *silentEndpoint
 	}
 }
 
-// A new socket repeats the initiation whose answer is lost: once for a series of
-// sockets and never without one, and later when the answer still finds the socket.
+// A new socket repeats the initiation that waits for its answer: once for a
+// series of sockets, never without one, and only after a second where the answer
+// still finds the socket.
 func TestSocketReplaced(t *testing.T) {
 	t.Parallel()
 	device, endpoint, expect := newSilentDevice(t)
@@ -145,92 +146,34 @@ func TestSocketReplaced(t *testing.T) {
 	for range 10 {
 		device.SocketReplaced(false)
 	}
+	expect(2)
+	time.Sleep(400 * time.Millisecond)
 	expect(3)
-	device.Peer([32]byte{9}).Restart()
-	time.Sleep(50 * time.Millisecond)
-	device.SocketReplaced(false)
-	time.Sleep(100 * time.Millisecond)
-	if actual := endpoint.count(); actual != 4 {
-		t.Fatalf("%d initiations, expected 4: the answer has had no time", actual)
+	endpoint.access.Lock()
+	defer endpoint.access.Unlock()
+	if gap := endpoint.initiations[2].Sub(endpoint.initiations[1]); gap < 900*time.Millisecond {
+		t.Errorf("the answer has had only %v", gap)
 	}
-	expect(5)
 }
 
-// After a new socket one requested handshake does not wait for the 5 seconds
-// between initiations; the next one does.
-func TestRequestHandshakeAfterNewSocket(t *testing.T) {
-	t.Parallel()
-	client, server := newNode(t, 1), newNode(t, 1)
-	clientIP, serverIP := netip.MustParsePrefix("fd00::1/128"), netip.MustParsePrefix("fd00::2/128")
-	var sessions atomic.Int32
-	for _, side := range []struct {
-		local, remote *node
-		allowed       netip.Prefix
-		address       M.Socksaddr
-	}{{server, client, clientIP, M.Socksaddr{}}, {client, server, serverIP, M.ParseSocksaddrHostPort("127.0.0.1", server.port)}} {
-		options := wireguard.PeerOptions{
-			PublicKey: side.remote.public, AllowedIPs: []netip.Prefix{side.allowed},
-			Endpoint: side.local.transport.Endpoint(side.address, [3]byte{}),
-		}
-		if side.local == client {
-			options.OnSession = func() *buf.Buffer { sessions.Add(1); return nil }
-		}
-		if err := side.local.SetPeers([]wireguard.PeerOptions{options}, nil); err != nil {
-			t.Fatal(err)
-		}
-		side.local.Start()
-	}
-	exchange(t, client, server, clientIP.Addr(), serverIP.Addr())
-	peer := client.Peer(server.public)
-	expect := func(count int32) {
-		t.Helper()
-		time.Sleep(400 * time.Millisecond)
-		if actual := sessions.Load(); actual != count {
-			t.Fatalf("%d sessions, expected %d", actual, count)
-		}
-	}
-	expect(1)
-	peer.RequestHandshake() // waits for its time
-	expect(1)
-	client.SocketReplaced(false)
-	expect(1) // a new socket alone starts nothing
-	peer.RequestHandshake()
-	expect(2)
-	peer.RequestHandshake()
-	expect(2)
-}
-
-// mutedEndpoint loses everything while it is muted and counts the initiations.
-type mutedEndpoint struct {
+// countingEndpoint counts the initiations.
+type countingEndpoint struct {
 	wireguard.Endpoint
-	muted       atomic.Bool
 	initiations atomic.Int32
 }
 
-func (e *mutedEndpoint) Send(packets []*buf.Buffer) error {
-	if e.muted.Load() {
-		buf.ReleaseMulti(packets)
-		return nil
-	}
-	return e.Endpoint.Send(packets)
-}
-
-func (e *mutedEndpoint) SendInitiation(packet *buf.Buffer) error {
+func (e *countingEndpoint) SendInitiation(packet *buf.Buffer) error {
 	e.initiations.Add(1)
-	if e.muted.Load() {
-		packet.Release()
-		return nil
-	}
 	return e.Endpoint.SendInitiation(packet)
 }
 
-// A server that says nothing to the session after a new socket gets a handshake
-// after a second, once for the socket; the session is kept.
-func TestSilenceAfterNewSocket(t *testing.T) {
+// The first data on a new socket takes a handshake along, once for the socket;
+// the session is kept, and a second lies between two handshakes.
+func TestDataOnNewSocket(t *testing.T) {
 	t.Parallel()
 	client, server := newNode(t, 1), newNode(t, 1)
 	clientIP, serverIP := netip.MustParsePrefix("fd00::1/128"), netip.MustParsePrefix("fd00::2/128")
-	endpoint := &mutedEndpoint{Endpoint: client.transport.Endpoint(M.ParseSocksaddrHostPort("127.0.0.1", server.port), [3]byte{})}
+	endpoint := &countingEndpoint{Endpoint: client.transport.Endpoint(M.ParseSocksaddrHostPort("127.0.0.1", server.port), [3]byte{})}
 	for _, side := range []struct {
 		local    *node
 		public   [32]byte
@@ -260,22 +203,24 @@ func TestSilenceAfterNewSocket(t *testing.T) {
 			t.Fatalf("%d initiations, expected %d", actual, count)
 		}
 	}
-	endpoint.muted.Store(true)
-	write()
-	expect(1500*time.Millisecond, 1) // the same socket: 15 seconds
+	expect(1100*time.Millisecond, 1)
+	client.SocketReplaced(false) // the packet above has no answer
+	expect(400*time.Millisecond, 2)
+	time.Sleep(700 * time.Millisecond)
 	client.SocketReplaced(false)
-	expect(1500*time.Millisecond, 1) // nothing sent
-	endpoint.muted.Store(false)
-	client.SocketReplaced(false)
-	endpoint.muted.Store(true)
+	expect(400*time.Millisecond, 2) // nothing sent since
 	write()
-	expect(500*time.Millisecond, 1)
-	endpoint.muted.Store(false)
 	if !client.Peer(server.public).Active() {
 		t.Fatal("the session was dropped")
 	}
-	expect(time.Second, 2)
-	endpoint.muted.Store(true)
+	expect(400*time.Millisecond, 3)
 	write()
-	expect(1500*time.Millisecond, 2) // one for a socket
+	expect(1100*time.Millisecond, 3) // one for a socket
+	client.SocketReplaced(false)
+	write()
+	expect(200*time.Millisecond, 4)
+	client.SocketReplaced(false)
+	write()
+	expect(300*time.Millisecond, 4) // less than a second after the last
+	expect(900*time.Millisecond, 5)
 }

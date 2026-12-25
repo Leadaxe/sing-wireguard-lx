@@ -100,7 +100,7 @@ func (b *binding) sendEach(batch *packetBatch, packets []*buf.Buffer, destinatio
 
 func (e *endpoint) send(packets []*buf.Buffer, initiation bool) error {
 	e.access.Lock()
-	b := e.transport.current.Load()
+	b := e.transport.settled() // lx: upstream: current.Load()
 	if b == nil {
 		e.access.Unlock()
 		buf.ReleaseMulti(packets)
@@ -139,6 +139,10 @@ func (e *endpoint) send(packets []*buf.Buffer, initiation bool) error {
 		}
 	}
 	if !destination.IsDomain() {
+		if !b.hold() { // lx
+			return e.send(packets, initiation)
+		}
+		defer b.release()
 		if initiation { // lx
 			return b.sendEach(&e.batch, packets, destination, local)
 		}
@@ -146,6 +150,9 @@ func (e *endpoint) send(packets []*buf.Buffer, initiation bool) error {
 	}
 	addresses, err := lookup()
 	if err != nil {
+		if b.ctx.Err() != nil && e.transport.settled() != nil { // lx: the lookup ended with a socket that has been replaced
+			return e.send(packets, initiation)
+		}
 		buf.ReleaseMulti(packets)
 		return E.Cause(err, "resolve peer ", destination.Fqdn)
 	}
@@ -153,6 +160,10 @@ func (e *endpoint) send(packets []*buf.Buffer, initiation bool) error {
 		buf.ReleaseMulti(packets)
 		return E.New("no address for peer ", destination.Fqdn)
 	}
+	if !b.hold() { // lx
+		return e.send(packets, initiation)
+	}
+	defer b.release()
 	if !initiation {
 		return b.send(&e.batch, packets, M.SocksaddrFrom(addresses[0].Unmap(), destination.Port), packetInfo{})
 	}

@@ -98,7 +98,7 @@ func (l *Link[T]) Rebind() error {
 
 func (l *Link[T]) rebindLocked() error {
 	previousPort := l.lastPort // lx
-	err := l.bind()            // lx: upstream: l.transport.Bind(l.ctx, l.port)
+	err := l.replace(false)    // lx: upstream: l.transport.Bind(l.ctx, l.port)
 	if err != nil {
 		return err
 	}

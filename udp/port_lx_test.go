@@ -3,12 +3,14 @@ package udp
 import (
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"net"
 	"net/netip"
 	"testing"
 	"time"
 
 	"github.com/sagernet/sing-wireguard"
+	"github.com/sagernet/sing/common/buf"
 	"github.com/sagernet/sing/common/control"
 	"github.com/sagernet/sing/common/logger"
 	M "github.com/sagernet/sing/common/metadata"
@@ -87,8 +89,8 @@ func TestPortIsKept(t *testing.T) {
 }
 
 // An initiation that is still resolving the peer when the socket is reopened is
-// lost with the old socket, and no error says so. It is repeated on the new one
-// before the 5 seconds of the protocol, on the same port too.
+// not lost with it: it goes out on the new one, long before the 5 seconds after
+// which the protocol repeats it.
 func TestInitiationCutByRebind(t *testing.T) {
 	server, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -130,5 +132,76 @@ func TestInitiationCutByRebind(t *testing.T) {
 	server.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if _, _, err = server.ReadFromUDPAddrPort(make([]byte, 2048)); err != nil {
 		t.Fatal("the initiation is not repeated: ", err)
+	}
+}
+
+// Every packet given while the socket is being replaced goes out, on the old one
+// or on the new one.
+func TestDataDuringRebind(t *testing.T) {
+	for name, mode := range map[string]socketMode{"listening": modeListen, "connected": modeConnected} {
+		t.Run(name, func(t *testing.T) {
+			server, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer server.Close()
+			device, err := wireguard.NewDevice(wireguard.Options[struct{}]{Logger: logger.NOP(), PrivateKey: [32]byte{1}, MTU: 1280, Workers: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			link := NewLink(t.Context(), device, Options{Logger: logger.NOP(), Listener: plainListener{}}, 0)
+			defer link.Close()
+			endpoint := link.Endpoint(M.SocksaddrFromNet(server.LocalAddr()), [3]byte{})
+			link.transport.mode = mode
+			if err = link.Start(); err != nil {
+				t.Fatal(err)
+			}
+			const count = 1000
+			sent := make(chan error, 1)
+			go func() {
+				var failed error
+				for i := range uint32(count) {
+					err := endpoint.Send([]*buf.Buffer{buf.As(binary.LittleEndian.AppendUint32(nil, i))})
+					if err != nil && failed == nil {
+						failed = err
+					}
+					time.Sleep(200 * time.Microsecond)
+				}
+				sent <- failed
+			}()
+			received := make(chan int, 1)
+			go func() {
+				seen := make(map[uint32]bool)
+				buffer := make([]byte, 16)
+				for len(seen) < count {
+					server.SetReadDeadline(time.Now().Add(2 * time.Second))
+					size, _, err := server.ReadFromUDPAddrPort(buffer)
+					if err != nil {
+						break
+					}
+					if size == 4 {
+						seen[binary.LittleEndian.Uint32(buffer)] = true
+					}
+				}
+				received <- len(seen)
+			}()
+			for rebinding := true; rebinding; {
+				select {
+				case err = <-sent:
+					rebinding = false
+				default:
+					if err := link.Rebind(); err != nil {
+						t.Fatal(err)
+					}
+					time.Sleep(time.Millisecond)
+				}
+			}
+			if err != nil {
+				t.Error("a send failed: ", err)
+			}
+			if actual := <-received; actual != count {
+				t.Errorf("%d packets of %d arrived", actual, count)
+			}
+		})
 	}
 }

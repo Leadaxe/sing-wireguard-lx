@@ -88,7 +88,7 @@ func (p *Peer[T]) tick() {
 	if due(t.unanswered, now) {
 		t.unanswered = time.Time{}
 		p.device.options.Logger.Debug(p, ": no response to the packets sent")
-		p.renewSession(now) // lx: upstream: p.requestHandshake(now)
+		p.requestHandshake(now)
 	}
 	keepalive := due(t.keepalive, now) || due(t.persistent, now)
 	if keepalive {

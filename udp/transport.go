@@ -53,6 +53,7 @@ type Transport struct {
 	current     atomic.Pointer[binding]
 	generation  uint64
 	readers     sync.WaitGroup
+	gate        sync.RWMutex     // lx: held for writing while a socket is replaced, see binding.hold
 	localPorts  [2]atomic.Uint32 // lx: of the connected sockets, see dialConnected
 }
 

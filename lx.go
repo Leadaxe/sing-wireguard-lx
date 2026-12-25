@@ -126,40 +126,32 @@ func (p *Peer[T]) persistentKeepalive() time.Duration {
 }
 
 // RequestHandshake starts a handshake and keeps the current session. The rate
-// limit of initiations applies, except for the first call after a new socket
-// (SocketReplaced): the last handshake was made from another address then. It
-// reports whether it did something: false while an initiation waits for its
-// answer or the peer is stopped.
+// limit of initiations applies. It reports whether a handshake was started:
+// false while one is running or the peer is stopped.
 func (p *Peer[T]) RequestHandshake() bool {
 	p.access.Lock()
 	defer p.access.Unlock()
-	t := &p.timers
-	if !p.enabled || !t.retry.IsZero() && (p.initiation != nil || !p.replaced) {
+	if !p.enabled || !p.timers.retry.IsZero() {
 		return false
 	}
-	p.renewSession(time.Now())
+	now := time.Now()
+	p.requestHandshake(now)
+	p.renewReplaced(now)
 	return true
 }
 
-// renewSession requests a handshake because the server does not take the
-// session. The first one after a new socket does not wait for the spacing.
-func (p *Peer[T]) renewSession(now time.Time) {
+// renewReplaced starts a handshake along with the first data on a new socket
+// (SocketReplaced) and keeps the session, which goes on where the server knows
+// it at the new address. Where it does not, the server may refuse it or say
+// nothing at all, and the data tells that only after 15 seconds. The spacing of
+// initiations does not hold here, but a second lies between two of them.
+func (p *Peer[T]) renewReplaced(now time.Time) {
+	if !p.replaced || p.initiation != nil {
+		return
+	}
+	p.replaced = false
 	p.requestHandshake(now)
-	if p.replaced && p.initiation == nil {
-		p.replaced = false
-		p.initiateSoon(now, initiationGap)
-	}
-}
-
-// silence is how long the data being sent may stay unanswered. A server that
-// does not know the session at the new address may say nothing at all, so after
-// a new socket it is short, until that has led to a handshake.
-func (p *Peer[T]) silence() time.Duration {
-	silence := p.device.options.Timings.silence()
-	if p.replaced {
-		return min(silence, silenceAfterReplace)
-	}
-	return silence
+	p.initiateSoon(now, answerTime)
 }
 
 // initiateSoon moves the next initiation ahead of its time, to gap after the last.
@@ -196,20 +188,17 @@ func (d *Device[T]) DropSessions() {
 const initiationGap = 100 * time.Millisecond
 
 // answerTime is how long an initiation may wait for its answer once its socket
-// has been replaced by one that would get it.
-const answerTime = 300 * time.Millisecond
-
-// silenceAfterReplace takes the place of the 15 seconds of the protocol once
-// after every new socket.
-const silenceAfterReplace = time.Second
+// has been replaced by one that would get it. It is longer than a round trip on
+// purpose. A network that has just come up may hold the datagrams back and let
+// them go together; the responder drops the second of two initiations, and the
+// answer to the first is of no use once it has been repeated.
+const answerTime = time.Second
 
 // SocketReplaced tells the peers that they send from another socket.
 // answersLost: what was on its way to the old one is lost, so an initiation that
-// waits for its answer is repeated at once. Otherwise the answer is given its
-// time first: the initiation itself may have been lost. One that was still
-// resolving the peer when its socket closed fails with net.ErrClosed, which is
-// not logged, and would be repeated only after 5 seconds. Many calls in a row
-// make one repetition, and the handshake gives up when it would have without them.
+// waits for its answer is repeated at once; otherwise its answer is given
+// answerTime. Many calls in a row make one repetition, and the handshake gives
+// up when it would have without them.
 func (d *Device[T]) SocketReplaced(answersLost bool) {
 	d.access.Lock()
 	defer d.access.Unlock()
@@ -224,6 +213,8 @@ func (d *Device[T]) SocketReplaced(answersLost bool) {
 					gap = initiationGap
 				}
 				peer.initiateSoon(now, gap)
+			} else if !peer.timers.unanswered.IsZero() {
+				peer.renewReplaced(now) // the data is out already, and there may be no more
 			}
 		}
 		peer.access.Unlock()

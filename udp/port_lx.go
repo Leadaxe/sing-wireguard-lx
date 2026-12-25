@@ -29,6 +29,52 @@ func (l *Link[T]) bind() error {
 	return nil
 }
 
+// replace opens another socket in the place of the one in use.
+func (l *Link[T]) replace(fresh bool) error {
+	l.transport.gate.Lock()
+	defer l.transport.gate.Unlock()
+	if fresh {
+		l.lastPort = 0
+		l.transport.Unbind()
+		for i := range l.transport.localPorts {
+			l.transport.localPorts[i].Store(0)
+		}
+	}
+	return l.bind()
+}
+
+// settled is the binding in use, after a replacement under way.
+func (t *Transport) settled() *binding {
+	t.gate.RLock()
+	defer t.gate.RUnlock()
+	return t.current.Load()
+}
+
+// hold keeps the socket from being replaced until release, so that a send goes
+// out on the old one or on the new one. A packet that met a closed socket was
+// lost without a word, and after a change of the network that is a DNS query as
+// a rule: the box closes all connections, the client asks again, and a
+// millisecond later the socket is reopened. False: it has been replaced, take
+// the new one. Behind a detour a send may block for as long as the detour
+// likes, and only the close of the socket ends it, so nothing is held there.
+func (b *binding) hold() bool {
+	if b.mode == modeDetour {
+		return true
+	}
+	b.gate.RLock()
+	if b.current.Load() != b {
+		b.gate.RUnlock()
+		return false
+	}
+	return true
+}
+
+func (b *binding) release() {
+	if b.mode != modeDetour {
+		b.gate.RUnlock()
+	}
+}
+
 // RebindFresh is Rebind on another port, unless the port is configured. It
 // repeats no initiation: the caller has one to send.
 func (l *Link[T]) RebindFresh() error {
@@ -37,12 +83,7 @@ func (l *Link[T]) RebindFresh() error {
 	if !l.running {
 		return nil
 	}
-	l.lastPort = 0
-	l.transport.Unbind()
-	for i := range l.transport.localPorts {
-		l.transport.localPorts[i].Store(0)
-	}
-	err := l.bind()
+	err := l.replace(true)
 	if err != nil {
 		return err
 	}
