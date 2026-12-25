@@ -97,12 +97,15 @@ func (l *Link[T]) Rebind() error {
 }
 
 func (l *Link[T]) rebindLocked() error {
-	err := l.bind() // lx: upstream: l.transport.Bind(l.ctx, l.port)
+	previousPort := l.lastPort // lx
+	err := l.bind()            // lx: upstream: l.transport.Bind(l.ctx, l.port)
 	if err != nil {
 		return err
 	}
 	l.device.Refresh()
-	l.device.RetryHandshakes() // lx: the answer may have come to the closed socket
+	// lx: a listening socket on the same port gets the answers to the last one; a
+	// connected socket and a detour (port 0) are opened by the next send only
+	l.device.SocketReplaced(l.lastPort == 0 || l.lastPort != previousPort)
 	return nil
 }
 

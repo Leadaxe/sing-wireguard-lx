@@ -29,6 +29,7 @@ type Peer[T any] struct {
 	lastTimestamp           [12]byte
 	lastAccepted            time.Time
 	lastInitiated           time.Time
+	replaced                bool // lx: the socket, see SocketReplaced
 	initiation              *initiation
 	previous, current, next *keypair
 	staged                  []*buf.Buffer

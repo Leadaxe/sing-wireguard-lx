@@ -126,16 +126,36 @@ func (p *Peer[T]) persistentKeepalive() time.Duration {
 }
 
 // RequestHandshake starts a handshake and keeps the current session. The rate
-// limit of initiations applies. It reports whether a handshake was started:
-// false while one is running or the peer is stopped.
+// limit of initiations applies, except for the first call after a new socket
+// (SocketReplaced): the last handshake was made from another address then. It
+// reports whether it did something: false while an initiation waits for its
+// answer or the peer is stopped.
 func (p *Peer[T]) RequestHandshake() bool {
 	p.access.Lock()
 	defer p.access.Unlock()
-	if !p.enabled || !p.timers.retry.IsZero() {
+	t := &p.timers
+	if !p.enabled || !t.retry.IsZero() && (p.initiation != nil || !p.replaced) {
 		return false
 	}
-	p.requestHandshake(time.Now())
+	now := time.Now()
+	p.requestHandshake(now)
+	if p.replaced {
+		p.replaced = false
+		p.initiateSoon(now)
+	}
 	return true
+}
+
+// initiateSoon moves the next initiation ahead of its time.
+func (p *Peer[T]) initiateSoon(now time.Time) {
+	soon := now
+	if earliest := p.lastInitiated.Add(initiationGap); earliest.After(now) {
+		soon = earliest
+	}
+	if soon.Before(p.timers.retry) {
+		p.timers.retry = soon
+		p.schedule()
+	}
 }
 
 // DropSessions forgets the keys and the pending handshake of every peer, so the
@@ -154,27 +174,26 @@ func (d *Device[T]) DropSessions() {
 	}
 }
 
-// initiationGap is the least time to the repetition of an initiation that has
-// been overtaken by a new socket. A responder drops one that comes within 20 ms
-// of the last, and the timestamps of WireGuard count in steps of 17 ms.
+// initiationGap is the least time between two initiations where the limit of the
+// protocol does not hold. A responder drops one that comes within 20 ms of the
+// last, and the timestamps of WireGuard count in steps of 17 ms.
 const initiationGap = 100 * time.Millisecond
 
-// RetryHandshakes repeats the initiations that wait for an answer: the socket
-// they left from is gone. Many calls in a row make one initiation.
-func (d *Device[T]) RetryHandshakes() {
+// SocketReplaced tells the peers that they send from another socket.
+// answersLost: what was on its way to the old one is lost, so an initiation that
+// waits for its answer is repeated. Many calls in a row make one repetition, and
+// the handshake gives up when it would have without them.
+func (d *Device[T]) SocketReplaced(answersLost bool) {
 	d.access.Lock()
 	defer d.access.Unlock()
 	now := time.Now()
 	for _, peer := range d.network.Load().order {
 		peer.access.Lock()
-		if peer.enabled && peer.initiation != nil {
-			t := &peer.timers
-			t.retry = now
-			if earliest := peer.lastInitiated.Add(initiationGap); earliest.After(now) {
-				t.retry = earliest
+		if peer.enabled {
+			peer.replaced = true
+			if answersLost && peer.initiation != nil {
+				peer.initiateSoon(now)
 			}
-			t.giveUp, t.attempts = now.Add(handshakeTimeout), 0
-			peer.schedule()
 		}
 		peer.access.Unlock()
 	}

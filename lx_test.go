@@ -3,6 +3,7 @@ package wireguard_test
 import (
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -106,34 +107,85 @@ func TestRangePick(t *testing.T) {
 	}
 }
 
-// A new socket repeats the initiation that waits for an answer: once for a
-// series of sockets, and never without one.
-func TestRetryHandshakes(t *testing.T) {
-	t.Parallel()
+func newSilentDevice(t *testing.T) (*wireguard.Device[struct{}], *silentEndpoint, func(count int)) {
+	t.Helper()
 	device, err := wireguard.NewDevice(wireguard.Options[struct{}]{Logger: logger.NOP(), PrivateKey: [32]byte{1}, MTU: 1280, Workers: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer device.Close()
+	t.Cleanup(func() { device.Close() })
 	endpoint := new(silentEndpoint)
 	err = device.SetPeers([]wireguard.PeerOptions{{PublicKey: [32]byte{9}, Endpoint: endpoint}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	device.Start()
-	expect := func(count int) {
+	return device, endpoint, func(count int) {
 		t.Helper()
 		time.Sleep(400 * time.Millisecond)
 		if actual := endpoint.count(); actual != count {
 			t.Fatalf("%d initiations, expected %d", actual, count)
 		}
 	}
-	device.RetryHandshakes()
+}
+
+// A new socket repeats the initiation whose answer is lost: once for a series of
+// sockets, never without one, and not when the answer still finds the socket.
+func TestSocketReplaced(t *testing.T) {
+	t.Parallel()
+	device, _, expect := newSilentDevice(t)
+	device.SocketReplaced(true)
 	expect(0)
 	device.Peer([32]byte{9}).RequestHandshake()
 	expect(1)
+	device.SocketReplaced(false)
+	expect(1)
 	for range 10 {
-		device.RetryHandshakes()
+		device.SocketReplaced(true)
 	}
+	expect(2)
+}
+
+// After a new socket one requested handshake does not wait for the 5 seconds
+// between initiations; the next one does.
+func TestRequestHandshakeAfterNewSocket(t *testing.T) {
+	t.Parallel()
+	client, server := newNode(t, 1), newNode(t, 1)
+	clientIP, serverIP := netip.MustParsePrefix("fd00::1/128"), netip.MustParsePrefix("fd00::2/128")
+	var sessions atomic.Int32
+	for _, side := range []struct {
+		local, remote *node
+		allowed       netip.Prefix
+		address       M.Socksaddr
+	}{{server, client, clientIP, M.Socksaddr{}}, {client, server, serverIP, M.ParseSocksaddrHostPort("127.0.0.1", server.port)}} {
+		options := wireguard.PeerOptions{
+			PublicKey: side.remote.public, AllowedIPs: []netip.Prefix{side.allowed},
+			Endpoint: side.local.transport.Endpoint(side.address, [3]byte{}),
+		}
+		if side.local == client {
+			options.OnSession = func() *buf.Buffer { sessions.Add(1); return nil }
+		}
+		if err := side.local.SetPeers([]wireguard.PeerOptions{options}, nil); err != nil {
+			t.Fatal(err)
+		}
+		side.local.Start()
+	}
+	exchange(t, client, server, clientIP.Addr(), serverIP.Addr())
+	peer := client.Peer(server.public)
+	expect := func(count int32) {
+		t.Helper()
+		time.Sleep(400 * time.Millisecond)
+		if actual := sessions.Load(); actual != count {
+			t.Fatalf("%d sessions, expected %d", actual, count)
+		}
+	}
+	expect(1)
+	peer.RequestHandshake() // waits for its time
+	expect(1)
+	client.SocketReplaced(false)
+	expect(1) // a new socket alone starts nothing
+	peer.RequestHandshake()
+	expect(2)
+	peer.RequestHandshake()
 	expect(2)
 }

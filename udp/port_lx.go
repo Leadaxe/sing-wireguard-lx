@@ -4,7 +4,7 @@ package udp
 // the socket and, a moment later, the update of the interface opens it again:
 // the answer to an initiation sent in between must find the second socket, or
 // the retry waits for 5 seconds. A connected socket is opened by a send only, so
-// there the initiation is repeated as well (Device.RetryHandshakes). The session
+// there the initiation is repeated instead (Device.SocketReplaced). The session
 // stays where the server and the NAT know it. A path that has died needs another
 // port: RebindFresh.
 
