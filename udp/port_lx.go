@@ -3,8 +3,10 @@ package udp
 // lx: a socket that is reopened keeps its port. A return of the network opens
 // the socket and, a moment later, the update of the interface opens it again:
 // the answer to an initiation sent in between must find the second socket, or
-// the retry waits for 5 seconds. The session, too, stays where the server and
-// the NAT know it. A path that has died needs another port: RebindFresh.
+// the retry waits for 5 seconds. A connected socket is opened by a send only, so
+// there the initiation is repeated as well (Device.RetryHandshakes). The session
+// stays where the server and the NAT know it. A path that has died needs another
+// port: RebindFresh.
 
 import (
 	"cmp"
@@ -27,7 +29,8 @@ func (l *Link[T]) bind() error {
 	return nil
 }
 
-// RebindFresh is Rebind on another port, unless the port is configured.
+// RebindFresh is Rebind on another port, unless the port is configured. It
+// repeats no initiation: the caller has one to send.
 func (l *Link[T]) RebindFresh() error {
 	l.access.Lock()
 	defer l.access.Unlock()
@@ -39,7 +42,12 @@ func (l *Link[T]) RebindFresh() error {
 	for i := range l.transport.localPorts {
 		l.transport.localPorts[i].Store(0)
 	}
-	return l.rebindLocked()
+	err := l.bind()
+	if err != nil {
+		return err
+	}
+	l.device.Refresh()
+	return nil
 }
 
 // dialConnected opens a connected socket on the port the last one had.

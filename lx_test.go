@@ -105,3 +105,35 @@ func TestRangePick(t *testing.T) {
 		t.Fatalf("picked %v", seen)
 	}
 }
+
+// A new socket repeats the initiation that waits for an answer: once for a
+// series of sockets, and never without one.
+func TestRetryHandshakes(t *testing.T) {
+	t.Parallel()
+	device, err := wireguard.NewDevice(wireguard.Options[struct{}]{Logger: logger.NOP(), PrivateKey: [32]byte{1}, MTU: 1280, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer device.Close()
+	endpoint := new(silentEndpoint)
+	err = device.SetPeers([]wireguard.PeerOptions{{PublicKey: [32]byte{9}, Endpoint: endpoint}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	device.Start()
+	expect := func(count int) {
+		t.Helper()
+		time.Sleep(400 * time.Millisecond)
+		if actual := endpoint.count(); actual != count {
+			t.Fatalf("%d initiations, expected %d", actual, count)
+		}
+	}
+	device.RetryHandshakes()
+	expect(0)
+	device.Peer([32]byte{9}).RequestHandshake()
+	expect(1)
+	for range 10 {
+		device.RetryHandshakes()
+	}
+	expect(2)
+}

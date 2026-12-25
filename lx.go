@@ -154,6 +154,32 @@ func (d *Device[T]) DropSessions() {
 	}
 }
 
+// initiationGap is the least time to the repetition of an initiation that has
+// been overtaken by a new socket. A responder drops one that comes within 20 ms
+// of the last, and the timestamps of WireGuard count in steps of 17 ms.
+const initiationGap = 100 * time.Millisecond
+
+// RetryHandshakes repeats the initiations that wait for an answer: the socket
+// they left from is gone. Many calls in a row make one initiation.
+func (d *Device[T]) RetryHandshakes() {
+	d.access.Lock()
+	defer d.access.Unlock()
+	now := time.Now()
+	for _, peer := range d.network.Load().order {
+		peer.access.Lock()
+		if peer.enabled && peer.initiation != nil {
+			t := &peer.timers
+			t.retry = now
+			if earliest := peer.lastInitiated.Add(initiationGap); earliest.After(now) {
+				t.retry = earliest
+			}
+			t.giveUp, t.attempts = now.Add(handshakeTimeout), 0
+			peer.schedule()
+		}
+		peer.access.Unlock()
+	}
+}
+
 // HasIndex reports whether index is a live receiver index of this device.
 func (d *Device[T]) HasIndex(index uint32) bool {
 	return d.receiver(index) != nil

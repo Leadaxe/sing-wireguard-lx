@@ -102,6 +102,7 @@ func (l *Link[T]) rebindLocked() error {
 		return err
 	}
 	l.device.Refresh()
+	l.device.RetryHandshakes() // lx: the answer may have come to the closed socket
 	return nil
 }
 
