@@ -130,20 +130,30 @@ func newSilentDevice(t *testing.T) (*wireguard.Device[struct{}], *silentEndpoint
 }
 
 // A new socket repeats the initiation whose answer is lost: once for a series of
-// sockets, never without one, and not when the answer still finds the socket.
+// sockets and never without one, and later when the answer still finds the socket.
 func TestSocketReplaced(t *testing.T) {
 	t.Parallel()
-	device, _, expect := newSilentDevice(t)
+	device, endpoint, expect := newSilentDevice(t)
 	device.SocketReplaced(true)
 	expect(0)
 	device.Peer([32]byte{9}).RequestHandshake()
-	expect(1)
-	device.SocketReplaced(false)
 	expect(1)
 	for range 10 {
 		device.SocketReplaced(true)
 	}
 	expect(2)
+	for range 10 {
+		device.SocketReplaced(false)
+	}
+	expect(3)
+	device.Peer([32]byte{9}).Restart()
+	time.Sleep(50 * time.Millisecond)
+	device.SocketReplaced(false)
+	time.Sleep(100 * time.Millisecond)
+	if actual := endpoint.count(); actual != 4 {
+		t.Fatalf("%d initiations, expected 4: the answer has had no time", actual)
+	}
+	expect(5)
 }
 
 // After a new socket one requested handshake does not wait for the 5 seconds

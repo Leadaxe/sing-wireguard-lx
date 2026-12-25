@@ -1,6 +1,7 @@
 package udp
 
 import (
+	"context"
 	"crypto/rand"
 	"net"
 	"net/netip"
@@ -82,5 +83,52 @@ func TestPortIsKept(t *testing.T) {
 				t.Errorf("port %d is not a fresh one", fresh)
 			}
 		})
+	}
+}
+
+// An initiation that is still resolving the peer when the socket is reopened is
+// lost with the old socket, and no error says so. It is repeated on the new one
+// before the 5 seconds of the protocol, on the same port too.
+func TestInitiationCutByRebind(t *testing.T) {
+	server, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	var private, public [32]byte
+	rand.Read(private[:])
+	rand.Read(public[:])
+	device, err := wireguard.NewDevice(wireguard.Options[struct{}]{Logger: logger.NOP(), PrivateKey: private, MTU: 1280, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolving := make(chan struct{}, 8)
+	link := NewLink(t.Context(), device, Options{Logger: logger.NOP(), Listener: plainListener{}, Lookup: func(ctx context.Context, _ string) ([]netip.Addr, error) {
+		resolving <- struct{}{}
+		select { // the first one ends with its socket
+		case <-ctx.Done():
+		case <-time.After(50 * time.Millisecond):
+		}
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+	}}, 0)
+	defer link.Close()
+	address := M.SocksaddrFromNet(server.LocalAddr())
+	err = device.SetPeers([]wireguard.PeerOptions{{
+		PublicKey: public, Endpoint: link.Endpoint(M.ParseSocksaddrHostPort("server.test", address.Port), [3]byte{}),
+	}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = link.Start(); err != nil {
+		t.Fatal(err)
+	}
+	device.Peer(public).Restart()
+	<-resolving
+	if err = link.Rebind(); err != nil {
+		t.Fatal(err)
+	}
+	server.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err = server.ReadFromUDPAddrPort(make([]byte, 2048)); err != nil {
+		t.Fatal("the initiation is not repeated: ", err)
 	}
 }

@@ -141,15 +141,15 @@ func (p *Peer[T]) RequestHandshake() bool {
 	p.requestHandshake(now)
 	if p.replaced {
 		p.replaced = false
-		p.initiateSoon(now)
+		p.initiateSoon(now, initiationGap)
 	}
 	return true
 }
 
-// initiateSoon moves the next initiation ahead of its time.
-func (p *Peer[T]) initiateSoon(now time.Time) {
+// initiateSoon moves the next initiation ahead of its time, to gap after the last.
+func (p *Peer[T]) initiateSoon(now time.Time, gap time.Duration) {
 	soon := now
-	if earliest := p.lastInitiated.Add(initiationGap); earliest.After(now) {
+	if earliest := p.lastInitiated.Add(gap); earliest.After(now) {
 		soon = earliest
 	}
 	if soon.Before(p.timers.retry) {
@@ -179,10 +179,17 @@ func (d *Device[T]) DropSessions() {
 // last, and the timestamps of WireGuard count in steps of 17 ms.
 const initiationGap = 100 * time.Millisecond
 
+// answerTime is how long an initiation may wait for its answer once its socket
+// has been replaced by one that would get it.
+const answerTime = 300 * time.Millisecond
+
 // SocketReplaced tells the peers that they send from another socket.
 // answersLost: what was on its way to the old one is lost, so an initiation that
-// waits for its answer is repeated. Many calls in a row make one repetition, and
-// the handshake gives up when it would have without them.
+// waits for its answer is repeated at once. Otherwise the answer is given its
+// time first: the initiation itself may have been lost. One that was still
+// resolving the peer when its socket closed fails with net.ErrClosed, which is
+// not logged, and would be repeated only after 5 seconds. Many calls in a row
+// make one repetition, and the handshake gives up when it would have without them.
 func (d *Device[T]) SocketReplaced(answersLost bool) {
 	d.access.Lock()
 	defer d.access.Unlock()
@@ -191,8 +198,12 @@ func (d *Device[T]) SocketReplaced(answersLost bool) {
 		peer.access.Lock()
 		if peer.enabled {
 			peer.replaced = true
-			if answersLost && peer.initiation != nil {
-				peer.initiateSoon(now)
+			if peer.initiation != nil {
+				gap := answerTime
+				if answersLost {
+					gap = initiationGap
+				}
+				peer.initiateSoon(now, gap)
 			}
 		}
 		peer.access.Unlock()
