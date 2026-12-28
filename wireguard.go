@@ -65,6 +65,9 @@ type Options[T any] struct {
 	PrepareKeepalive func(peer *Peer[T], packet *buf.Buffer)
 	// DisableCookies turns the under-load cookie exchange off.
 	DisableCookies bool
+	// ShortIndices keeps the high byte of our session indices zero: the format of
+	// the official WARP client has no room for it.
+	ShortIndices bool
 	// lx:end
 }
 

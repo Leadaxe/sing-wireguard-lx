@@ -257,6 +257,9 @@ func (d *Device[T]) newIndex(peer *Peer[T]) uint32 {
 	for {
 		rand.Read(raw[:])
 		index := binary.LittleEndian.Uint32(raw[:])
+		if d.options.ShortIndices { // lx
+			index &= 1<<24 - 1
+		}
 		if d.indices[index] == nil {
 			d.indices[index] = peer
 			return index

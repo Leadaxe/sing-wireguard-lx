@@ -96,6 +96,45 @@ func TestRequestHandshakeKeepsSession(t *testing.T) {
 	exchange(t, client, server, clientIP.Addr(), serverIP.Addr())
 }
 
+// initiationEndpoint keeps the initiations.
+type initiationEndpoint struct {
+	silentEndpoint
+	packets chan []byte
+}
+
+func (e *initiationEndpoint) SendInitiation(packet *buf.Buffer) error {
+	e.packets <- append([]byte(nil), packet.Bytes()...)
+	packet.Release()
+	return nil
+}
+
+func TestShortIndices(t *testing.T) {
+	t.Parallel()
+	for _, short := range []bool{true, false} {
+		device, err := wireguard.NewDevice(wireguard.Options[struct{}]{
+			Logger: logger.NOP(), PrivateKey: [32]byte{1}, MTU: 1280, Workers: 1, ShortIndices: short,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer device.Close()
+		endpoint := &initiationEndpoint{packets: make(chan []byte, 1)}
+		err = device.SetPeers([]wireguard.PeerOptions{{PublicKey: [32]byte{9}, Endpoint: endpoint}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		device.Start()
+		var high byte
+		for range 32 {
+			device.Peer([32]byte{9}).Restart()
+			high |= (<-endpoint.packets)[7]
+		}
+		if (high == 0) != short { // by chance once in 2^256
+			t.Fatal("the high byte of the index: ", high, ", short: ", short)
+		}
+	}
+}
+
 func TestRangePick(t *testing.T) {
 	t.Parallel()
 	seen := make(map[uint32]bool)
