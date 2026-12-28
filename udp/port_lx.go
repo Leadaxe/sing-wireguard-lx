@@ -10,6 +10,7 @@ package udp
 
 import (
 	"cmp"
+	"net"
 	"time"
 
 	M "github.com/sagernet/sing/common/metadata"
@@ -98,12 +99,17 @@ func (l *Link[T]) RebindSameNetwork() error {
 }
 
 // RebindFresh is Rebind on another port, unless the port is configured. It
-// repeats no initiation: the caller has one to send.
+// repeats no initiation: the caller has one to send. nil means that a socket is
+// open: a stopped link is an error here, and one whose first bind has failed is
+// started.
 func (l *Link[T]) RebindFresh() error {
 	l.access.Lock()
 	defer l.access.Unlock()
-	if l.state != linkRunning {
-		return nil
+	switch l.state {
+	case linkStopped, linkClosed:
+		return net.ErrClosed
+	case linkPending:
+		return l.bindLocked()
 	}
 	err := l.replace(true)
 	if err != nil {

@@ -6,6 +6,8 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -69,6 +71,115 @@ func TestRebindOverStuckSend(t *testing.T) {
 	}
 	server.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if _, _, err = server.ReadFromUDPAddrPort(make([]byte, 16)); err != nil {
+		t.Error(err)
+	}
+}
+
+func newDeafLink(t *testing.T) (*Link[struct{}], wireguard.Endpoint) {
+	t.Helper()
+	server, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { server.Close() })
+	device, err := wireguard.NewDevice(wireguard.Options[struct{}]{Logger: logger.NOP(), PrivateKey: [32]byte{1}, MTU: 1280, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := NewLink(t.Context(), device, Options{Logger: logger.NOP()}, 0)
+	t.Cleanup(func() { link.Close() })
+	endpoint := link.Endpoint(M.SocksaddrFromNet(server.LocalAddr()), [3]byte{})
+	link.transport.mode = modeListen
+	return link, endpoint
+}
+
+// The first bind has failed: RebindFresh says so, and opens the socket once it can.
+func TestRebindFreshAfterFailedStart(t *testing.T) {
+	listen, failing := listenSocket, true
+	defer func() { listenSocket = listen }()
+	listenSocket = func(ctx context.Context, network string, address netip.AddrPort, listenerControl control.Func, options N.ReadWaitOptions) (*Socket, error) {
+		if failing {
+			return nil, syscall.EPERM
+		}
+		return listen(ctx, network, address, listenerControl, options)
+	}
+	link, endpoint := newDeafLink(t)
+	if link.RebindFresh() == nil {
+		t.Error("a link that is not started reports a socket")
+	}
+	if link.Start() == nil {
+		t.Fatal("started without a socket")
+	}
+	if link.RebindFresh() == nil {
+		t.Error("the socket is not open")
+	}
+	failing = false
+	if err := link.RebindFresh(); err != nil {
+		t.Fatal(err)
+	}
+	if err := endpoint.Send([]*buf.Buffer{buf.As([]byte("data"))}); err != nil {
+		t.Error(err)
+	}
+}
+
+// A rebind the transport asks for keeps the port RebindFresh has moved to; one that
+// was asked for by a socket already replaced does nothing.
+func TestRebindKeepsFreshPort(t *testing.T) {
+	link, _ := newDeafLink(t)
+	if err := link.Start(); err != nil {
+		t.Fatal(err)
+	}
+	first := link.lastPort
+	replaced := link.transport.current.Load().ctx
+	if err := link.RebindFresh(); err != nil {
+		t.Fatal(err)
+	}
+	fresh, current := link.lastPort, link.transport.current.Load()
+	if fresh == first {
+		t.Fatal("the port is the same")
+	}
+	link.rebind(replaced)
+	if link.transport.current.Load() != current {
+		t.Error("a socket that is gone replaces the one in use")
+	}
+	link.rebind(current.ctx)
+	if link.transport.current.Load() == current {
+		t.Error("the socket is not replaced")
+	}
+	if link.lastPort != fresh {
+		t.Errorf("port %d, was %d", link.lastPort, fresh)
+	}
+}
+
+func TestRebindsAtOnce(t *testing.T) {
+	link, endpoint := newDeafLink(t)
+	if err := link.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var workers sync.WaitGroup
+	for _, work := range []func(){
+		func() { link.Rebind() },
+		func() { link.RebindFresh() },
+		func() { link.Suspend(); link.Start() },
+		func() { endpoint.Send([]*buf.Buffer{buf.As([]byte("data"))}) },
+	} {
+		workers.Go(func() {
+			for range 200 {
+				work()
+			}
+		})
+	}
+	done := make(chan struct{})
+	go func() { workers.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("they wait for each other")
+	}
+	if err := link.Rebind(); err != nil {
+		t.Fatal(err)
+	}
+	if err := endpoint.Send([]*buf.Buffer{buf.As([]byte("data"))}); err != nil {
 		t.Error(err)
 	}
 }
