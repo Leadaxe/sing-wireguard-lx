@@ -116,7 +116,9 @@ func dialSocket(ctx context.Context, listener Listener, destination M.Socksaddr,
 	if err != nil {
 		return nil, err
 	}
-	return newConnectedSocket(conn, destination, options), nil
+	socket := newConnectedSocket(conn, destination, options)
+	socket.local = M.AddrPortFromNet(conn.LocalAddr()) // lx: the port for the next socket, see dialConnected
+	return socket, nil
 }
 
 func (s *Socket) watchEgress(ctx context.Context, listener Listener, logger logger.Logger, family string, options N.ReadWaitOptions) {
