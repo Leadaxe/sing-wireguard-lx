@@ -9,7 +9,15 @@ import (
 	E "github.com/sagernet/sing/common/exceptions"
 	"github.com/sagernet/sing/common/logger"
 	M "github.com/sagernet/sing/common/metadata"
-	N "github.com/sagernet/sing/common/network"
+)
+
+type linkState uint8
+
+const (
+	linkStopped linkState = iota
+	linkPending
+	linkRunning
+	linkClosed
 )
 
 type Link[T any] struct {
@@ -20,9 +28,8 @@ type Link[T any] struct {
 	port        uint16
 	lastPort    uint16 // lx: the port the socket had, see bind
 	access      sync.Mutex
-	running     bool
+	state       linkState
 	sameNetwork bool // lx: see RebindSameNetwork
-	closed      bool
 }
 
 func NewLink[T any](ctx context.Context, device *wireguard.Device[T], options Options, port uint16) *Link[T] {
@@ -36,20 +43,8 @@ func NewLink[T any](ctx context.Context, device *wireguard.Device[T], options Op
 		options.Device = device
 	}
 	options.OnListenerError = link.listenerError
+	options.OnSelectionChange = link.rebind
 	link.transport = NewTransport(options)
-	return link
-}
-
-func NewDetourLink[T any](ctx context.Context, device *wireguard.Device[T], options Options, dialer N.Dialer) *Link[T] {
-	link := &Link[T]{
-		ctx:    ctx,
-		device: device,
-		logger: options.Logger,
-	}
-	if options.Device == nil { // lx: the device may sit behind a layer of the caller
-		options.Device = device
-	}
-	link.transport = NewDetourTransport(options, dialer)
 	return link
 }
 
@@ -60,44 +55,49 @@ func (l *Link[T]) Endpoint(address M.Socksaddr, reserved [3]byte) wireguard.Endp
 func (l *Link[T]) Start() error {
 	l.access.Lock()
 	defer l.access.Unlock()
-	if l.closed {
+	switch l.state {
+	case linkClosed:
 		return net.ErrClosed
-	}
-	if l.running {
+	case linkRunning:
 		return nil
 	}
-	err := l.bind() // lx: upstream: l.transport.Bind(l.ctx, l.port)
-	if err != nil {
-		return err
-	}
-	l.device.Start()
-	l.running = true
-	return nil
+	l.state = linkPending
+	return l.bindLocked()
 }
 
 func (l *Link[T]) Suspend() {
 	l.access.Lock()
 	defer l.access.Unlock()
-	if !l.running {
-		return
+	if l.state == linkRunning {
+		// lx: the sockets first: the device waits for the sends under way, and one
+		// into a dead detour ends only with its socket.
+		l.transport.Unbind()
+		l.device.Suspend()
 	}
-	l.running = false
-	// lx: the sockets first: the device waits for the sends under way, and one
-	// into a dead detour ends only with its socket.
-	l.transport.Unbind()
-	l.device.Suspend()
+	if l.state != linkClosed {
+		l.state = linkStopped
+	}
 }
 
 func (l *Link[T]) Rebind() error {
 	l.access.Lock()
 	defer l.access.Unlock()
-	if !l.running {
+	if l.state == linkStopped || l.state == linkClosed {
 		return nil
 	}
-	return l.rebindLocked()
+	return l.bindLocked()
 }
 
-func (l *Link[T]) rebindLocked() error {
+func (l *Link[T]) bindLocked() error {
+	if l.state == linkPending {
+		err := l.bind() // lx: upstream: l.transport.Bind(l.ctx, l.port)
+		if err != nil {
+			return err
+		}
+		l.device.Start()
+		l.state = linkRunning
+		return nil
+	}
 	previousPort := l.lastPort // lx
 	err := l.replace(false)    // lx: upstream: l.transport.Bind(l.ctx, l.port)
 	if err != nil {
@@ -112,23 +112,24 @@ func (l *Link[T]) rebindLocked() error {
 
 func (l *Link[T]) listenerError(ctx context.Context, err error) {
 	l.logger.Error(E.Cause(err, "receive WireGuard packets"))
-	go func() {
-		l.access.Lock()
-		defer l.access.Unlock()
-		if !l.running || ctx.Err() != nil {
-			return
-		}
-		err := l.rebindLocked()
-		if err != nil {
-			l.logger.Error(E.Cause(err, "rebind WireGuard"))
-		}
-	}()
+	go l.rebind(ctx)
+}
+
+func (l *Link[T]) rebind(ctx context.Context) {
+	l.access.Lock()
+	defer l.access.Unlock()
+	if l.state != linkRunning || ctx.Err() != nil {
+		return
+	}
+	err := l.bindLocked()
+	if err != nil {
+		l.logger.Error(E.Cause(err, "rebind WireGuard"))
+	}
 }
 
 func (l *Link[T]) Close() error {
 	l.access.Lock()
 	defer l.access.Unlock()
-	l.closed = true
-	l.running = false
+	l.state = linkClosed
 	return E.Errors(l.transport.Close(), l.device.Close())
 }

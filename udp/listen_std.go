@@ -2,7 +2,12 @@
 
 package udp
 
-var (
-	listenSocket = listenStdSocket
-	dialSocket   = dialStdSocket
+import "syscall"
+
+const (
+	errFamilyUnsupported = syscall.EAFNOSUPPORT
+	errPortInUse         = syscall.EADDRINUSE
+	errPortForbidden     = syscall.EACCES
 )
+
+var listenSocket = listenStdSocket

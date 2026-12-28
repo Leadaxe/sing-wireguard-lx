@@ -39,7 +39,7 @@ func TestRebindOverStuckSend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	link := NewLink(t.Context(), device, Options{Logger: logger.NOP(), Listener: plainListener{}}, 0)
+	link := NewLink(t.Context(), device, Options{Logger: logger.NOP()}, 0)
 	endpoint := link.Endpoint(M.SocksaddrFromNet(server.LocalAddr()), [3]byte{})
 	link.transport.mode = modeListen
 	if err = link.Start(); err != nil {

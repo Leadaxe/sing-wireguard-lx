@@ -51,7 +51,7 @@ type Options[T any] struct {
 	RearHeadroom  int
 
 	WriteInbound     func(peer *Peer[T], packets []*buf.Buffer) error
-	PrepareOutbound  func(peer *Peer[T], packet *buf.Buffer) Verdict
+	PrepareOutbound  func(peer *Peer[T], packet *buf.Buffer, routed bool) Verdict
 	NewOutboundQueue func(write func(packets []*buf.Buffer)) io.Closer
 	NewPeer          func(peer *Peer[T]) T
 	ClosePeer        func(state T)
@@ -72,11 +72,12 @@ type Options[T any] struct {
 }
 
 type PeerOptions struct {
-	PublicKey           [32]byte
-	PreSharedKey        [32]byte
-	AllowedIPs          []netip.Prefix
-	Endpoint            Endpoint
-	PersistentKeepalive time.Duration
+	PublicKey                  [32]byte
+	PreSharedKey               [32]byte
+	RequireCurrentPreSharedKey bool
+	AllowedIPs                 []netip.Prefix
+	Endpoint                   Endpoint
+	PersistentKeepalive        time.Duration
 	// PersistentKeepaliveMax, when above PersistentKeepalive, makes the two a
 	// range the interval is picked from every time. lx: AmneziaWG 3.x.
 	PersistentKeepaliveMax time.Duration

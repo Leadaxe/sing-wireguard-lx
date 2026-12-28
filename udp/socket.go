@@ -9,6 +9,7 @@ import (
 
 	"github.com/sagernet/sing/common/buf"
 	"github.com/sagernet/sing/common/bufio"
+	"github.com/sagernet/sing/common/control"
 	E "github.com/sagernet/sing/common/exceptions"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
@@ -28,7 +29,7 @@ type Socket struct {
 	packet          [1]*buf.Buffer
 	sources         []M.Socksaddr
 	writer          N.PacketBatchWriter
-	localPort       uint16
+	local           netip.AddrPort
 	batch           packetBatch
 
 	remote          M.Socksaddr
@@ -36,13 +37,16 @@ type Socket struct {
 	frontHeadroom   int
 	rearHeadroom    int
 
-	native  batchConn
-	prefix  netip.Prefix
-	members atomic.Pointer[[]*Socket]
-	access  sync.Mutex
-	start   func(*Socket)
-	stop    func()
-	closed  atomic.Bool
+	native         batchConn
+	prefix         netip.Prefix
+	interfaceIndex int
+	members        atomic.Pointer[[]*Socket]
+	access         sync.Mutex
+	start          func(*Socket)
+	stop           func()
+	closed         atomic.Bool
+
+	selection *selection
 }
 
 func newConnectedSocket(conn net.Conn, destination M.Socksaddr, options N.ReadWaitOptions) *Socket {
@@ -51,9 +55,9 @@ func newConnectedSocket(conn net.Conn, destination M.Socksaddr, options N.ReadWa
 	return socket
 }
 
-func NewDetourSocket(conn net.PacketConn, options N.ReadWaitOptions) *Socket {
+func newDetourSocket(conn net.PacketConn, options N.ReadWaitOptions) *Socket {
 	socket := newSocket(conn, options)
-	socket.localPort = 0
+	socket.local = netip.AddrPort{}
 	socket.frontHeadroom = N.CalculateFrontHeadroom(socket.conn)
 	socket.rearHeadroom = N.CalculateRearHeadroom(socket.conn)
 	return socket
@@ -61,8 +65,8 @@ func NewDetourSocket(conn net.PacketConn, options N.ReadWaitOptions) *Socket {
 
 func newSocket(conn net.PacketConn, options N.ReadWaitOptions) *Socket {
 	socket := &Socket{
-		conn:      bufio.NewPacketConn(conn),
-		localPort: M.AddrPortFromNet(conn.LocalAddr()).Port(),
+		conn:  bufio.NewPacketConn(conn),
+		local: M.AddrPortFromNet(conn.LocalAddr()),
 	}
 	socket.initialize(conn, options)
 	return socket
@@ -133,7 +137,46 @@ func (s *Socket) LocalPort() uint16 {
 	if s == nil {
 		return 0
 	}
-	return s.localPort
+	return s.local.Port()
+}
+
+func (s *Socket) Accepts(iif control.Interface, address netip.Addr) bool {
+	if s == nil || s.closed.Load() || !s.local.IsValid() {
+		return false
+	}
+	address = address.Unmap().WithZone("")
+	if members := s.members.Load(); members != nil {
+		for _, member := range *members {
+			if member.interfaceIndex == iif.Index && member.local.Addr().Unmap().WithZone("") == address && !member.closed.Load() {
+				return true
+			}
+		}
+	}
+	if s.selection != nil {
+		selected := s.selection.selected
+		if selected.Index != iif.Index || selected.Name != iif.Name {
+			return false
+		}
+	}
+	bound := s.local.Addr().Unmap().WithZone("")
+	return bound == address || bound.IsUnspecified() && bound.Is4() == address.Is4()
+}
+
+func (s *Socket) LocalInterfaces(interfaces []control.Interface) []control.Interface {
+	var local []control.Interface
+	for _, iif := range interfaces {
+		var addresses []netip.Prefix
+		for _, prefix := range iif.Addresses {
+			if s.Accepts(iif, prefix.Addr()) {
+				addresses = append(addresses, prefix)
+			}
+		}
+		if len(addresses) > 0 {
+			iif.Addresses = addresses
+			local = append(local, iif)
+		}
+	}
+	return local
 }
 
 func (s *Socket) Closed() bool {
@@ -164,6 +207,14 @@ func (s *Socket) WritePackets(packets []*buf.Buffer, destination M.Socksaddr) er
 }
 
 func (b *packetBatch) write(s *Socket, packets []*buf.Buffer, destination M.Socksaddr, local packetInfo) error {
+	err := b.send(s, packets, destination, local)
+	if err != nil && s.selection != nil {
+		s.checkSelection(destination, err)
+	}
+	return err
+}
+
+func (b *packetBatch) send(s *Socket, packets []*buf.Buffer, destination M.Socksaddr, local packetInfo) error {
 	if member := s.lookup(destination.Addr); member != s {
 		s = member
 		local = packetInfo{}

@@ -11,18 +11,9 @@ import (
 
 	"github.com/sagernet/sing-wireguard"
 	"github.com/sagernet/sing/common/buf"
-	"github.com/sagernet/sing/common/control"
 	"github.com/sagernet/sing/common/logger"
 	M "github.com/sagernet/sing/common/metadata"
 )
-
-type plainListener struct{}
-
-func (plainListener) UDPListenerControl() control.Func { return nil }
-
-func (plainListener) WatchUDPEgress(string, logger.Logger, func(netip.Prefix, control.Func) (func(), error)) func() {
-	return func() {}
-}
 
 // A server that never answers sees the port of every initiation: the same one
 // after a suspend and after a rebind, another one after RebindFresh.
@@ -41,7 +32,7 @@ func TestPortIsKept(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			link := NewLink(t.Context(), device, Options{Logger: logger.NOP(), Listener: plainListener{}}, 0)
+			link := NewLink(t.Context(), device, Options{Logger: logger.NOP()}, 0)
 			defer link.Close()
 			err = device.SetPeers([]wireguard.PeerOptions{{
 				PublicKey: public, Endpoint: link.Endpoint(M.SocksaddrFromNet(server.LocalAddr()), [3]byte{}),
@@ -105,7 +96,7 @@ func TestInitiationCutByRebind(t *testing.T) {
 		t.Fatal(err)
 	}
 	resolving := make(chan struct{}, 8)
-	link := NewLink(t.Context(), device, Options{Logger: logger.NOP(), Listener: plainListener{}, Lookup: func(ctx context.Context, _ string) ([]netip.Addr, error) {
+	link := NewLink(t.Context(), device, Options{Logger: logger.NOP(), Lookup: func(ctx context.Context, _ string) ([]netip.Addr, error) {
 		resolving <- struct{}{}
 		select { // the first one ends with its socket
 		case <-ctx.Done():
@@ -149,7 +140,7 @@ func TestDataDuringRebind(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			link := NewLink(t.Context(), device, Options{Logger: logger.NOP(), Listener: plainListener{}}, 0)
+			link := NewLink(t.Context(), device, Options{Logger: logger.NOP()}, 0)
 			defer link.Close()
 			endpoint := link.Endpoint(M.SocksaddrFromNet(server.LocalAddr()), [3]byte{})
 			link.transport.mode = mode

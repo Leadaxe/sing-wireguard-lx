@@ -6,8 +6,15 @@ import (
 
 	"github.com/sagernet/sing-wireguard/internal/rio"
 	"github.com/sagernet/sing/common/control"
-	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
+
+	"golang.org/x/sys/windows"
+)
+
+const (
+	errFamilyUnsupported = windows.WSAEAFNOSUPPORT
+	errPortInUse         = windows.WSAEADDRINUSE
+	errPortForbidden     = windows.WSAEACCES
 )
 
 func listenSocket(ctx context.Context, network string, address netip.AddrPort, configure control.Func, options N.ReadWaitOptions) (*Socket, error) {
@@ -22,8 +29,4 @@ func listenSocket(ctx context.Context, network string, address netip.AddrPort, c
 		return nil, err
 	}
 	return newSocket(conn, options), nil
-}
-
-func dialSocket(ctx context.Context, destination M.Socksaddr, configure control.Func, options N.ReadWaitOptions) (*Socket, error) {
-	return dialStdSocket(ctx, destination, configure, options)
 }

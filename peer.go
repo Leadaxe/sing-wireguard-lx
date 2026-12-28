@@ -106,8 +106,10 @@ func (p *Peer[T]) logPacketResult(operation string, err error, failures int) int
 func (p *Peer[T]) configure(options PeerOptions, running bool) {
 	p.access.Lock()
 	defer p.access.Unlock()
-	if options.PreSharedKey != p.options.PreSharedKey || options.Hybrid != p.options.Hybrid {
+	if options.Hybrid != p.options.Hybrid {
 		p.dropKeys()
+	} else if (options.RequireCurrentPreSharedKey || p.options.RequireCurrentPreSharedKey) && options.PreSharedKey != p.options.PreSharedKey {
+		p.dropSessions()
 	}
 	previous := p.options.PersistentKeepalive
 	p.options = options
@@ -165,6 +167,13 @@ func (p *Peer[T]) stop(remove bool) {
 	p.writers.Wait()
 }
 
+func (p *Peer[T]) DropSession() {
+	p.access.Lock()
+	defer p.access.Unlock()
+	p.dropKeys()
+	p.lastInitiated = time.Time{}
+}
+
 func (p *Peer[T]) Restart() {
 	p.access.Lock()
 	defer p.access.Unlock()
@@ -189,6 +198,10 @@ func (p *Peer[T]) discard(pair *keypair) {
 
 func (p *Peer[T]) dropKeys() {
 	p.forgetInitiation()
+	p.dropSessions()
+}
+
+func (p *Peer[T]) dropSessions() {
 	p.discard(p.previous)
 	p.discard(p.current)
 	p.discard(p.next)

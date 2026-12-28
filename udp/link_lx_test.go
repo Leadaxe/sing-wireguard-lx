@@ -62,7 +62,7 @@ func TestSuspendWithSendUnderWay(t *testing.T) {
 		t.Fatal(err)
 	}
 	conn := &stuckConn{writing: make(chan struct{}, 1), closed: make(chan struct{})}
-	link := NewDetourLink(t.Context(), device, Options{Logger: logger.NOP()}, stuckDialer{conn: conn})
+	link := NewLink(t.Context(), device, Options{Logger: logger.NOP(), UDPDetour: stuckDialer{conn: conn}}, 0)
 	prefix := netip.MustParsePrefix("fd00::2/128")
 	err = device.SetPeers([]wireguard.PeerOptions{{
 		PublicKey: public, AllowedIPs: []netip.Prefix{prefix}, Endpoint: link.Endpoint(M.ParseSocksaddr("192.0.2.1:1"), [3]byte{}),

@@ -6,7 +6,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
-	"syscall"
+	"time"
 
 	"github.com/sagernet/sing/common/control"
 	E "github.com/sagernet/sing/common/exceptions"
@@ -15,51 +15,64 @@ import (
 	N "github.com/sagernet/sing/common/network"
 )
 
-type Listener interface {
-	UDPListenerControl() control.Func
-	// WatchUDPEgress serializes additions and removals. Stopping the watch
-	// removes all remaining members before returning.
-	WatchUDPEgress(network string, logger logger.Logger, add func(prefix netip.Prefix, control control.Func) (remove func(), err error)) (stop func())
+var (
+	families    = [2]string{"udp4", "udp6"}
+	unspecified = [2]netip.Addr{netip.IPv4Unspecified(), netip.IPv6Unspecified()}
+)
+
+func listenPair(ctx context.Context, listener Listener, port uint16, options N.ReadWaitOptions, onSelectionChange func(context.Context)) (sockets [2]*Socket, errs [2]error) {
+	for attempt := 0; ; attempt++ {
+		sockets = [2]*Socket{}
+		sharedPort := port
+		for index, family := range families {
+			var selected *control.Interface
+			selected, errs[index] = listener.OpenUDP(ctx, family, func(bindAddress netip.Addr, listenerControl control.Func) error {
+				if !bindAddress.IsValid() {
+					bindAddress = unspecified[index]
+				}
+				var err error
+				sockets[index], err = listenSocket(ctx, family, netip.AddrPortFrom(bindAddress, sharedPort), listenerControl, options)
+				return err
+			})
+			if errs[index] == nil {
+				sharedPort = sockets[index].LocalPort()
+				if selected != nil {
+					sockets[index].selection = &selection{ctx: ctx, listener: listener, selected: *selected, onChange: onSelectionChange, checked: time.Now()}
+				}
+			} else {
+				errs[index] = E.Cause(errs[index], "listen ", family)
+			}
+		}
+		if port != 0 || attempt == 100 || sockets[0] == nil || !isPortUnavailable(errs[1]) {
+			return
+		}
+		sockets[0].Close()
+	}
 }
 
-func ListenPair(ctx context.Context, listener Listener, logger logger.Logger, port uint16, options N.ReadWaitOptions, allowPartial bool) ([2]*Socket, error) {
-	var pair [2]*Socket
-	var listenerControl control.Func
-	if listener != nil {
-		listenerControl = listener.UDPListenerControl()
+func isPortUnavailable(err error) bool {
+	return E.IsMulti(err, errPortInUse, errPortForbidden)
+}
+
+func acceptPair(ctx context.Context, listener Listener, logger logger.Logger, sockets [2]*Socket, errs [2]error, options N.ReadWaitOptions) ([2]*Socket, error) {
+	if errs[0] != nil && errs[1] != nil {
+		return [2]*Socket{}, E.Errors(errs[0], errs[1])
 	}
-	for attempt := 0; ; attempt++ {
-		sharedPort := port
-		socket4, err4 := listenSocket(ctx, "udp4", netip.AddrPortFrom(netip.IPv4Unspecified(), port), listenerControl, options)
-		if err4 == nil {
-			sharedPort = socket4.LocalPort()
-		} else if !allowPartial && !familyUnavailable(err4) {
-			return pair, E.Cause(err4, "listen UDP4")
+	for index, socket := range sockets {
+		if socket != nil {
+			socket.watchEgress(ctx, listener, logger, families[index], options)
+		} else if !familyUnavailable(errs[index]) { // lx: upstream: !E.IsMulti(errs[index], errFamilyUnsupported)
+			logger.Warn(errs[index])
 		}
-		socket6, err6 := listenSocket(ctx, "udp6", netip.AddrPortFrom(netip.IPv6Unspecified(), sharedPort), listenerControl, options)
-		if err6 != nil {
-			if err4 != nil {
-				return pair, E.Errors(E.Cause(err4, "listen UDP4"), E.Cause(err6, "listen UDP6"))
-			}
-			if port == 0 && attempt < 100 && E.IsMulti(err6, syscall.EADDRINUSE) {
-				socket4.Close()
-				continue
-			}
-			if !allowPartial && !familyUnavailable(err6) {
-				socket4.Close()
-				return pair, E.Cause(err6, "listen UDP6")
-			}
+	}
+	return sockets, nil
+}
+
+func closePair(sockets [2]*Socket) {
+	for _, socket := range sockets {
+		if socket != nil {
+			socket.Close()
 		}
-		pair = [2]*Socket{socket4, socket6}
-		if listener != nil {
-			if socket4 != nil {
-				socket4.watchEgress(ctx, listener, logger, "udp4", options)
-			}
-			if socket6 != nil {
-				socket6.watchEgress(ctx, listener, logger, "udp6", options)
-			}
-		}
-		return pair, nil
 	}
 }
 
@@ -72,21 +85,47 @@ func listenStdSocket(ctx context.Context, network string, address netip.AddrPort
 	return newSocket(conn, options), nil
 }
 
-func dialStdSocket(ctx context.Context, destination M.Socksaddr, listenerControl control.Func, options N.ReadWaitOptions) (*Socket, error) {
-	dialer := net.Dialer{Control: listenerControl}
-	conn, err := dialer.DialContext(ctx, N.NetworkUDP, destination.String())
+func dialConn(ctx context.Context, listener Listener, destination M.Socksaddr, localPort uint16) (net.Conn, *control.Interface, error) { // lx: localPort
+	family := families[0]
+	if destination.IsIPv6() {
+		family = families[1]
+	}
+	var conn net.Conn
+	selected, err := listener.OpenUDP(ctx, family, func(bindAddress netip.Addr, listenerControl control.Func) error {
+		dialer := net.Dialer{Control: listenerControl}
+		var err error
+		if localPort != 0 { // lx: the port the last socket had
+			dialer.LocalAddr = net.UDPAddrFromAddrPort(netip.AddrPortFrom(bindAddress, localPort))
+			conn, err = dialer.DialContext(ctx, N.NetworkUDP, destination.String())
+			if err == nil {
+				return nil
+			}
+			dialer.LocalAddr = nil
+		}
+		if bindAddress.IsValid() {
+			dialer.LocalAddr = net.UDPAddrFromAddrPort(netip.AddrPortFrom(bindAddress, 0))
+		}
+		conn, err = dialer.DialContext(ctx, N.NetworkUDP, destination.String())
+		return err
+	})
+	return conn, selected, err
+}
+
+func dialSocket(ctx context.Context, listener Listener, destination M.Socksaddr, localPort uint16, options N.ReadWaitOptions) (*Socket, error) {
+	conn, _, err := dialConn(ctx, listener, destination, localPort)
 	if err != nil {
 		return nil, err
 	}
 	return newConnectedSocket(conn, destination, options), nil
 }
 
-func (s *Socket) watchEgress(ctx context.Context, listener Listener, logger logger.Logger, network string, options N.ReadWaitOptions) {
-	s.stop = listener.WatchUDPEgress(network, logger, func(prefix netip.Prefix, memberControl control.Func) (remove func(), err error) {
-		member, err := listenSocket(ctx, network, netip.AddrPortFrom(prefix.Addr(), s.localPort), memberControl, options)
+func (s *Socket) watchEgress(ctx context.Context, listener Listener, logger logger.Logger, family string, options N.ReadWaitOptions) {
+	s.stop = listener.WatchUDPEgress(family, logger, func(interfaceIndex int, prefix netip.Prefix, memberControl control.Func) (remove func(), err error) {
+		member, err := listenSocket(ctx, family, netip.AddrPortFrom(prefix.Addr(), s.LocalPort()), memberControl, options)
 		if err != nil {
 			return nil, err
 		}
+		member.interfaceIndex = interfaceIndex
 		member.prefix = prefix.Masked()
 		s.addMember(member)
 		return func() {

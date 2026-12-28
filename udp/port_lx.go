@@ -10,12 +10,9 @@ package udp
 
 import (
 	"cmp"
-	"net"
 	"time"
 
-	"github.com/sagernet/sing/common/control"
 	M "github.com/sagernet/sing/common/metadata"
-	N "github.com/sagernet/sing/common/network"
 )
 
 func (l *Link[T]) bind() error {
@@ -92,12 +89,12 @@ func (b *binding) release() {
 func (l *Link[T]) RebindSameNetwork() error {
 	l.access.Lock()
 	defer l.access.Unlock()
-	if !l.running {
+	if l.state == linkStopped || l.state == linkClosed {
 		return nil
 	}
 	l.sameNetwork = true
 	defer func() { l.sameNetwork = false }()
-	return l.rebindLocked()
+	return l.bindLocked()
 }
 
 // RebindFresh is Rebind on another port, unless the port is configured. It
@@ -105,7 +102,7 @@ func (l *Link[T]) RebindSameNetwork() error {
 func (l *Link[T]) RebindFresh() error {
 	l.access.Lock()
 	defer l.access.Unlock()
-	if !l.running {
+	if l.state != linkRunning {
 		return nil
 	}
 	err := l.replace(true)
@@ -117,23 +114,11 @@ func (l *Link[T]) RebindFresh() error {
 }
 
 // dialConnected opens a connected socket on the port the last one had.
-func (b *binding) dialConnected(index int, destination M.Socksaddr, listenerControl control.Func) (*Socket, error) {
-	var (
-		conn net.Conn
-		err  error
-	)
-	dialer := net.Dialer{Control: listenerControl}
-	if port := b.localPorts[index].Load(); port != 0 {
-		dialer.LocalAddr = &net.UDPAddr{Port: int(port)}
-		conn, err = dialer.DialContext(b.ctx, N.NetworkUDP, destination.String())
-		dialer.LocalAddr = nil
-	}
-	if conn == nil {
-		conn, err = dialer.DialContext(b.ctx, N.NetworkUDP, destination.String())
-	}
+func (b *binding) dialConnected(index int, destination M.Socksaddr) (*Socket, error) {
+	socket, err := dialSocket(b.ctx, b.options.UDPListener, destination, uint16(b.localPorts[index].Load()), b.readOptions)
 	if err != nil {
 		return nil, err
 	}
-	b.localPorts[index].Store(uint32(M.AddrPortFromNet(conn.LocalAddr()).Port()))
-	return newConnectedSocket(conn, destination, b.readOptions), nil
+	b.localPorts[index].Store(uint32(socket.LocalPort()))
+	return socket, nil
 }

@@ -63,7 +63,7 @@ func (d *Device[T]) WriteBuffers(packets []*buf.Buffer) (unmatched []*buf.Buffer
 		}
 		if previous != target {
 			if previous != nil {
-				unmatched = previous.writeBuffers(packets[start:i], unmatched, view.generation)
+				unmatched = previous.writeBuffers(packets[start:i], unmatched, view.generation, true)
 			}
 			previous, start = target, i
 		}
@@ -72,13 +72,13 @@ func (d *Device[T]) WriteBuffers(packets []*buf.Buffer) (unmatched []*buf.Buffer
 		}
 	}
 	if previous != nil {
-		unmatched = previous.writeBuffers(packets[start:], unmatched, view.generation)
+		unmatched = previous.writeBuffers(packets[start:], unmatched, view.generation, true)
 	}
 	return
 }
 
 func (p *Peer[T]) WriteBuffers(packets []*buf.Buffer) []*buf.Buffer {
-	return p.writeBuffers(packets, nil, p.device.network.Load().generation)
+	return p.writeBuffers(packets, nil, p.device.network.Load().generation, false)
 }
 
 func (p *Peer[T]) resetOutbound(generation uint64) {
@@ -90,7 +90,7 @@ func (p *Peer[T]) resetOutbound(generation uint64) {
 	p.space.Broadcast()
 }
 
-func (p *Peer[T]) writeBuffers(packets, unmatched []*buf.Buffer, generation uint64) []*buf.Buffer {
+func (p *Peer[T]) writeBuffers(packets, unmatched []*buf.Buffer, generation uint64, routed bool) []*buf.Buffer {
 	p.access.Lock()
 	defer p.access.Unlock()
 	session := p.current
@@ -107,7 +107,7 @@ func (p *Peer[T]) writeBuffers(packets, unmatched []*buf.Buffer, generation uint
 	if prepare := p.device.options.PrepareOutbound; prepare != nil {
 		accepted := packets[:0]
 		for _, packet := range packets {
-			switch prepare(p, packet) {
+			switch prepare(p, packet, routed) {
 			case Send:
 				accepted = append(accepted, packet)
 			case Unmatched:
