@@ -65,8 +65,8 @@ func (l *Link[T]) Suspend() {
 	l.access.Lock()
 	defer l.access.Unlock()
 	if l.state == linkRunning {
-		l.device.Suspend()
 		l.transport.Unbind()
+		l.device.Suspend()
 	}
 	if l.state != linkClosed {
 		l.state = linkStopped
@@ -85,6 +85,10 @@ func (l *Link[T]) Rebind() error {
 func (l *Link[T]) bindLocked() error {
 	_, err := l.transport.Bind(l.ctx, l.port)
 	if err != nil {
+		if l.state == linkRunning {
+			l.device.Suspend()
+			l.state = linkPending
+		}
 		return err
 	}
 	if l.state == linkPending {
