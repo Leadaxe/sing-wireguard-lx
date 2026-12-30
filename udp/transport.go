@@ -118,16 +118,7 @@ func (t *Transport) Bind(ctx context.Context, port uint16) (uint16, error) {
 		}
 		return 0, nil
 	}
-	listener := t.options.UDPListener
-	sockets, errs := listenPair(ctx, listener, port, t.readOptions, t.options.OnSelectionChange)
-	for _, err := range errs {
-		if err != nil && !E.IsMulti(err, errFamilyUnsupported) {
-			cancel()
-			closePair(sockets)
-			return 0, err
-		}
-	}
-	sockets, err := acceptPair(ctx, listener, t.options.Logger, sockets, errs, t.readOptions)
+	sockets, err := ListenPair(ctx, t.options.UDPListener, nil, t.options.Logger, port, 0, t.readOptions, t.options.OnSelectionChange)
 	if err != nil {
 		cancel()
 		return 0, err
