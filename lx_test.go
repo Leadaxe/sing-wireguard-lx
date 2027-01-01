@@ -195,6 +195,23 @@ func TestSocketReplaced(t *testing.T) {
 	}
 }
 
+func TestPending(t *testing.T) {
+	t.Parallel()
+	device, _, _ := newSilentDevice(t)
+	peer := device.Peer([32]byte{9})
+	if peer.Pending() {
+		t.Error("pending with no handshake")
+	}
+	peer.RequestHandshake()
+	if !peer.Pending() {
+		t.Error("not pending while the handshake runs")
+	}
+	device.Suspend()
+	if peer.Pending() {
+		t.Error("pending while suspended")
+	}
+}
+
 // countingEndpoint counts the initiations.
 type countingEndpoint struct {
 	wireguard.Endpoint

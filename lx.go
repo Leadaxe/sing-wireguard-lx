@@ -140,6 +140,14 @@ func (p *Peer[T]) RequestHandshake() bool {
 	return true
 }
 
+// Pending reports whether the peer has no session and a handshake is under way:
+// the packets written to it wait in its queue.
+func (p *Peer[T]) Pending() bool {
+	p.access.Lock()
+	defer p.access.Unlock()
+	return p.enabled && !p.timers.retry.IsZero() && !p.active(time.Now())
+}
+
 // renewReplaced starts a handshake along with the first data on a new socket
 // (SocketReplaced) and keeps the session, which goes on where the server knows
 // it at the new address. Where it does not, the server may refuse it or say
