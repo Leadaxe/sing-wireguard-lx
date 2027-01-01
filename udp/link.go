@@ -69,8 +69,6 @@ func (l *Link[T]) Suspend() {
 	l.access.Lock()
 	defer l.access.Unlock()
 	if l.state == linkRunning {
-		// lx: the sockets first: the device waits for the sends under way, and one
-		// into a dead detour ends only with its socket.
 		l.transport.Unbind()
 		l.device.Suspend()
 	}
@@ -101,6 +99,8 @@ func (l *Link[T]) bindLocked() error {
 	previousPort := l.lastPort // lx
 	err := l.replace(false)    // lx: upstream: l.transport.Bind(l.ctx, l.port)
 	if err != nil {
+		// lx: upstream suspends the device here and waits for the next Rebind. It
+		// goes on: its next initiation opens the socket (RebindFresh).
 		return err
 	}
 	l.device.Refresh()

@@ -55,6 +55,7 @@ type Transport struct {
 	readers     sync.WaitGroup
 	gate        sync.RWMutex     // lx: held for writing while a socket is replaced, see binding.hold
 	localPorts  [2]atomic.Uint32 // lx: of the connected sockets, see dialConnected
+	lastPort    uint16           // lx: of the listening sockets, see Link.bind
 }
 
 type binding struct {
@@ -120,16 +121,7 @@ func (t *Transport) Bind(ctx context.Context, port uint16) (uint16, error) {
 		}
 		return 0, nil
 	}
-	listener := t.options.UDPListener
-	sockets, errs := listenPair(ctx, listener, port, t.readOptions, t.options.OnSelectionChange)
-	for _, err := range errs {
-		if err != nil && !familyUnavailable(err) { // lx: upstream: !E.IsMulti(err, errFamilyUnsupported)
-			cancel()
-			closePair(sockets)
-			return 0, err
-		}
-	}
-	sockets, err := acceptPair(ctx, listener, t.options.Logger, sockets, errs, t.readOptions)
+	sockets, err := ListenPair(ctx, t.options.UDPListener, nil, t.options.Logger, port, t.lastPort, t.readOptions, t.options.OnSelectionChange) // lx: upstream: 0 for t.lastPort
 	if err != nil {
 		cancel()
 		return 0, err

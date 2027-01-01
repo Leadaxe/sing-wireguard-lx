@@ -9,7 +9,6 @@ package udp
 // port: RebindFresh.
 
 import (
-	"cmp"
 	"net"
 	"time"
 
@@ -17,10 +16,8 @@ import (
 )
 
 func (l *Link[T]) bind() error {
-	port, err := l.transport.Bind(l.ctx, cmp.Or(l.port, l.lastPort))
-	if err != nil && l.port == 0 && l.lastPort != 0 { // taken meanwhile
-		port, err = l.transport.Bind(l.ctx, 0)
-	}
+	l.transport.lastPort = l.lastPort // another one is taken if it is busy meanwhile
+	port, err := l.transport.Bind(l.ctx, l.port)
 	if err != nil {
 		return err
 	}
