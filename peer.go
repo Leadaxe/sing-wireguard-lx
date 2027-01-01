@@ -29,8 +29,9 @@ type Peer[T any] struct {
 	lastTimestamp           [12]byte
 	lastAccepted            time.Time
 	lastInitiated           time.Time
-	replaced                bool // lx: the socket, see SocketReplaced
-	patient                 bool // lx: and the session is expected to go on
+	replaced                bool   // lx: the socket, see SocketReplaced
+	patient                 bool   // lx: and the session is expected to go on
+	hasty                   uint32 // lx: repetitions of an initiation left to hasten, see HastenRetries
 	initiation              *initiation
 	previous, current, next *keypair
 	staged                  []*buf.Buffer
@@ -234,6 +235,7 @@ func (p *Peer[T]) promote(pair *keypair) {
 	p.current = pair
 	p.space.Broadcast()
 	p.next = nil
+	p.hasty = 0 // lx
 	p.timers.retry = time.Time{}
 	p.timers.unanswered = time.Time{}
 	if p.options.OnSession != nil {

@@ -257,6 +257,32 @@ func (d *Device[T]) SocketReplaced(answersLost bool, sameNetwork bool) {
 	}
 }
 
+// HastenRetries makes the next count repetitions of an initiation of every peer
+// come after answerTime and not after RekeyTimeout. It is meant for a link that
+// is carried by another tunnel, after a change of the network: the tunnel below
+// makes its own handshake then, and what was sent into it before that is lost as
+// a rule. An answer takes a round trip, and five seconds of silence follow a
+// loss. The count ends with the handshake, so a rekey waits as the protocol says.
+func (d *Device[T]) HastenRetries(count uint32) {
+	d.access.Lock()
+	defer d.access.Unlock()
+	for _, peer := range d.network.Load().order {
+		peer.access.Lock()
+		peer.hasty = count
+		peer.access.Unlock()
+	}
+}
+
+// retransmitAfter is the wait for the answer to the initiation being sent.
+func (p *Peer[T]) retransmitAfter() time.Duration {
+	wait := p.device.options.Timings.retransmit()
+	if p.hasty > 0 {
+		p.hasty--
+		wait = min(wait, answerTime)
+	}
+	return wait
+}
+
 // HasIndex reports whether index is a live receiver index of this device.
 func (d *Device[T]) HasIndex(index uint32) bool {
 	return d.receiver(index) != nil
