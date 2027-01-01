@@ -114,7 +114,7 @@ func (p *Peer[T]) tick() {
 			retry = p.initiation != nil
 			packet = p.initiate(now)
 			t.attempts++
-			t.retry = now.Add(p.retransmitAfter() + rand.N(334*time.Millisecond)) // lx: upstream: Timings.retransmit()
+			t.retry = now.Add(p.device.options.Timings.retransmit() + rand.N(334*time.Millisecond))
 		}
 	}
 	p.schedule()

@@ -195,26 +195,6 @@ func TestSocketReplaced(t *testing.T) {
 	}
 }
 
-// The repetitions that are hastened come a second apart, and the one after them
-// after RekeyTimeout.
-func TestHastenRetries(t *testing.T) {
-	t.Parallel()
-	device, endpoint, _ := newSilentDevice(t)
-	device.HastenRetries(2)
-	device.Peer([32]byte{9}).RequestHandshake()
-	time.Sleep(4500 * time.Millisecond)
-	endpoint.access.Lock()
-	defer endpoint.access.Unlock()
-	if count := len(endpoint.initiations); count != 3 {
-		t.Fatalf("%d initiations in 4.5 seconds, expected 3", count)
-	}
-	for i := 1; i < 3; i++ {
-		if gap := endpoint.initiations[i].Sub(endpoint.initiations[i-1]); gap < 900*time.Millisecond || gap > 1500*time.Millisecond {
-			t.Errorf("repetition %d came after %v", i, gap)
-		}
-	}
-}
-
 // countingEndpoint counts the initiations.
 type countingEndpoint struct {
 	wireguard.Endpoint
