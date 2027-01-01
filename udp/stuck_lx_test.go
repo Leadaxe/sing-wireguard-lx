@@ -122,6 +122,81 @@ func TestRebindFreshAfterFailedStart(t *testing.T) {
 	}
 }
 
+// A rebind has failed: the device goes on, so its next initiation can open the
+// socket, and a suspend does not wait for anything.
+func TestRebindFreshAfterFailedRebind(t *testing.T) {
+	listen, failing := listenSocket, false
+	defer func() { listenSocket = listen }()
+	listenSocket = func(ctx context.Context, network string, address netip.AddrPort, listenerControl control.Func, options N.ReadWaitOptions) (*Socket, error) {
+		if failing {
+			return nil, syscall.EPERM
+		}
+		return listen(ctx, network, address, listenerControl, options)
+	}
+	link, endpoint := newDeafLink(t)
+	if err := link.Start(); err != nil {
+		t.Fatal(err)
+	}
+	failing = true
+	if link.Rebind() == nil {
+		t.Fatal("rebound without a socket")
+	}
+	if link.state != linkRunning {
+		t.Error("the device is suspended")
+	}
+	if endpoint.Send([]*buf.Buffer{buf.As([]byte("data"))}) == nil {
+		t.Error("sent without a socket")
+	}
+	failing = false
+	if err := link.RebindFresh(); err != nil {
+		t.Fatal(err)
+	}
+	if err := endpoint.Send([]*buf.Buffer{buf.As([]byte("data"))}); err != nil {
+		t.Error(err)
+	}
+	failing = true
+	if link.Rebind() == nil {
+		t.Fatal("rebound without a socket")
+	}
+	link.Suspend()
+	failing = false
+	if err := link.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := endpoint.Send([]*buf.Buffer{buf.As([]byte("data"))}); err != nil {
+		t.Error(err)
+	}
+}
+
+// The last port is taken on one family only: both move to another one, where one
+// socket would be left without its family otherwise.
+func TestRebindOverBusyFamily(t *testing.T) {
+	link, _ := newDeafLink(t)
+	if err := link.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if link.transport.current.Load().sockets[1] == nil {
+		t.Skip("no IPv6")
+	}
+	previous := link.lastPort
+	link.Suspend()
+	busy, err := net.ListenUDP("udp6", &net.UDPAddr{Port: int(previous)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	if err = link.Start(); err != nil {
+		t.Fatal(err)
+	}
+	sockets := link.transport.current.Load().sockets
+	if sockets[0] == nil || sockets[1] == nil {
+		t.Fatal("a family is lost")
+	}
+	if link.lastPort == previous {
+		t.Error("the port is the busy one")
+	}
+}
+
 // A rebind the transport asks for keeps the port RebindFresh has moved to; one that
 // was asked for by a socket already replaced does nothing.
 func TestRebindKeepsFreshPort(t *testing.T) {
