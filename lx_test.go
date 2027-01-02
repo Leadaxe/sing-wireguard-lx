@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sagernet/sing-wireguard"
@@ -170,29 +171,33 @@ func newSilentDevice(t *testing.T) (*wireguard.Device[struct{}], *silentEndpoint
 
 // A new socket repeats the initiation that waits for its answer: once for a
 // series of sockets, never without one, and only after a second where the answer
-// still finds the socket.
+// still finds the socket. On a fake clock the repetition leaves only when the test
+// waits. On a real one it may leave between two calls of a series, and the calls
+// after it are right to ask for another: its answer is lost as well.
 func TestSocketReplaced(t *testing.T) {
 	t.Parallel()
-	device, endpoint, expect := newSilentDevice(t)
-	device.SocketReplaced(true, false)
-	expect(0)
-	device.Peer([32]byte{9}).RequestHandshake()
-	expect(1)
-	for range 10 {
+	synctest.Test(t, func(t *testing.T) {
+		device, endpoint, expect := newSilentDevice(t)
 		device.SocketReplaced(true, false)
-	}
-	expect(2)
-	for range 10 {
-		device.SocketReplaced(false, false)
-	}
-	expect(2)
-	time.Sleep(400 * time.Millisecond)
-	expect(3)
-	endpoint.access.Lock()
-	defer endpoint.access.Unlock()
-	if gap := endpoint.initiations[2].Sub(endpoint.initiations[1]); gap < 900*time.Millisecond {
-		t.Errorf("the answer has had only %v", gap)
-	}
+		expect(0)
+		device.Peer([32]byte{9}).RequestHandshake()
+		expect(1)
+		for range 10 {
+			device.SocketReplaced(true, false)
+		}
+		expect(2)
+		for range 10 {
+			device.SocketReplaced(false, false)
+		}
+		expect(2)
+		time.Sleep(400 * time.Millisecond)
+		expect(3)
+		endpoint.access.Lock()
+		defer endpoint.access.Unlock()
+		if gap := endpoint.initiations[2].Sub(endpoint.initiations[1]); gap < 900*time.Millisecond {
+			t.Errorf("the answer has had only %v", gap)
+		}
+	})
 }
 
 func TestPending(t *testing.T) {
